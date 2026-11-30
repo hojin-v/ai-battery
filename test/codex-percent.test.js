@@ -2447,7 +2447,7 @@ test("setup codex configures Codex built-in status_line and uninstall restores i
     PATH: `${originalDir}${path.delimiter}${process.env.PATH || ""}`
   };
 
-  const setup = spawnNode([CLI_PATH, "setup", "codex", "--wrap-codex", "--configure-codex-statusline", "--json"], {
+  const setup = spawnNode([CLI_PATH, "setup", "codex", "--json"], {
     encoding: "utf8",
     env,
     timeout: 5000

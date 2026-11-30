@@ -68,7 +68,7 @@ for (const language of ["en", "ko"]) {
     const doctor = f.run(["doctor"]);
     assert.equal(doctor.status, 0, doctor.stderr);
     assert.match(doctor.stdout, /Update: skipped/);
-    assert.match(doctor.stdout, /status_line: optional/);
+    assert.match(doctor.stdout, /status_line: configured/);
     assert.match(doctor.stdout, /statusLine: ready/);
     assert.ok(doctor.stdout.includes(language === "ko" ? "상세 진단:" : "Details:"));
     assert.doesNotMatch(doctor.stdout, /wrapper is not installed|status_line is not configured/);

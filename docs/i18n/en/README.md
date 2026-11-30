@@ -63,7 +63,7 @@ Codex 86% │ 5h 18:09 │ 7d 82%  ┃  Claude 4% │ 5h 18:10 │ 7d 71%
 | `ai-battery --watch` | Supported | Supported | Supported | Supported | Refreshes periodically inside the terminal. |
 | Claude statusLine | Supported | Supported | Supported | Supported | Saves a `node <script>` command to Claude Code `statusLine`. |
 | Codex fullscreen | Supported | Supported | Supported | Supported | Windows: fullscreen PTY composition; WSL/Linux/macOS: POSIX PTY and Python 3. |
-| `ai-battery setup codex` | Supported | Supported | Supported | Supported | Preserves and refreshes existing integrations. New wrappers and Codex setting changes require explicit flags. |
+| `ai-battery setup codex` | Supported | Supported | Supported | Supported | Configures the Codex wrapper and built-in first row, saving previous settings for restore. |
 | `ai-battery hud` | Supported | Supported | Supported | Supported | Ubuntu GNOME uses a dedicated panel display; other Linux desktops use a StatusNotifier host. |
 
 Runtime detection uses `/proc` on Linux/WSL, `ps` on macOS, and PowerShell process listings on Windows. Text output uses white/gray, while the macOS and Linux HUDs highlight only running items with colored battery bars and show inactive items in muted gray.
@@ -171,20 +171,22 @@ A child CLI cannot clear its parent shell's cached command paths. Opening a new 
 
 ## Setup
 
-`setup` preserves and refreshes existing Codex wrappers, PATH, status lines and tmux integration, and configures the Claude statusLine hook. It never removes cached command paths or recovery backups. Fresh installs and setup after reset enable the managed PATH wrapper while preserving the original Codex executable, configuration and session history. Use `reset` to remove integrations.
+`setup` configures Codex, Claude and Gemini together, including Codex's built-in first row and PATH wrapper. Existing tmux integration is refreshed; new tmux integration is opt-in. Original executables, session history and recovery backups are preserved. Use `reset` to restore previous settings.
 
 ```bash
 ai-battery setup
 ```
 
-You can configure only one side if needed.
+Specify a tool to configure only that tool. `gemini` is the primary name; `antigravity` and `agy` are compatibility aliases.
 
 ```bash
 ai-battery setup tmux
 ai-battery setup codex
+ai-battery setup claude
+ai-battery setup gemini
 ```
 
-`setup` and `setup codex` enable the PATH wrapper by default. `--wrap-codex` remains supported; `--no-wrap-codex` skips wrapper setup without removing existing integrations. Use `reset codex` to detach. Changing Codex `[tui].status_line` still requires `--configure-codex-statusline`. Recovery metadata is recorded before managed changes and restored by `reset`.
+`setup` and `setup codex` enable the PATH wrapper and configure `[tui].status_line` by default. `--wrap-codex` and `--configure-codex-statusline` remain supported for compatibility. `--no-wrap-codex` skips only wrapper setup and still configures the first row. Recovery metadata is recorded before changes and restored by `reset codex`.
 
 In tmux, reserving a bottom row in every pane would duplicate the same global battery as many times as there are panes. Instead, you can show it once per session in the tmux status bar.
 
@@ -249,13 +251,13 @@ Codex 71% │ 5h 00:47 │ 7d 90%  Claude 76% │ 5h 00:47 │ 7d 59%
 
 The first line follows Codex's order: model and reasoning level, current directory, git branch, committed branch changes against the default branch (`+added -deleted`), then remaining context. All fields appear inline. The second line shows tool usage.
 
-The agy CLI is displayed as `Gemini` throughout AI Battery and uses the same header renderer and the [official statusline JSON hook](https://antigravity.google/docs/cli/statusline). Configure it with `ai-battery setup antigravity`; restore the previous hook with `ai-battery reset antigravity`. Existing custom commands are preserved unless `--force` is passed. An empty built-in hook can be configured directly. Quota percentages come from documented `quota.remaining_fraction` buckets. Periods stay fixed: the battery uses 5h remaining, `5h HH:MM` shows its reset time, and `7d N%` shows weekly remaining, even when it is lower. Weekly-only payloads show weekly remaining without substituting the weekly reset time for 5h. Unknown percentages and expired readings stay unknown until a fresh payload arrives. Account email and transcript contents are not cached.
+The agy CLI is displayed as `Gemini` throughout AI Battery and uses the same header renderer and the [official statusline JSON hook](https://antigravity.google/docs/cli/statusline). Configure it with `ai-battery setup gemini`; restore the previous hook with `ai-battery reset gemini`. `antigravity` and `agy` remain compatible target names. Existing custom commands are preserved unless `--force` is passed. An empty built-in hook can be configured directly. Quota percentages come from documented `quota.remaining_fraction` buckets. Periods stay fixed: the battery uses 5h remaining, `5h HH:MM` shows its reset time, and `7d N%` shows weekly remaining, even when it is lower. Weekly-only payloads show weekly remaining without substituting the weekly reset time for 5h. Unknown percentages and expired readings stay unknown until a fresh payload arrives. Account email and transcript contents are not cached.
 
-`ai-battery setup codex --configure-codex-statusline` enables `model-with-reasoning`, `current-dir`, `git-branch`, `branch-changes`, and `context-remaining`, with colors off. Plain setup preserves existing Codex statusline settings.
+`ai-battery setup` and `ai-battery setup codex` enable `model-with-reasoning`, `current-dir`, `git-branch`, `branch-changes`, and `context-remaining`, with colors off. Previous settings are saved for restore; no extra flag is needed.
 
 As the terminal narrows, usage rows use 10 cells with full details, 5 with full details, 5 with only the 5h reset time, then 10, 5 or 4 with percentages only. Each cell represents 10%, 20% or 25%; numeric percentages stay unchanged.
 
-Run `ai-battery config` to open the inline editor: ↑↓ selects a tool, ←→ moves it, Space shows/hides it, Enter saves, and Esc cancels. The preview updates while editing. Both order and visibility are shared by the TUI, tmux and desktop HUD. For scripts, use `ai-battery config --provider-order antigravity,codex,claude` or read settings with `config --json`. The default order is `codex,claude,antigravity`. Header field order is fixed.
+Run `ai-battery config` to open the inline editor: ↑↓ selects a tool, ←→ moves it, Space shows/hides it, Enter saves, and Esc cancels. The preview updates while editing. Both order and visibility are shared by the TUI, tmux and desktop HUD. For scripts, use `ai-battery config --provider-order gemini,codex,claude` or read settings with `config --json`. The default order is Codex, Claude, Gemini. Stored settings and JSON retain the internal key `antigravity` for compatibility. Header field order is fixed.
 
 The Linux/macOS panel uses the transparent official agy SVG from the [official press assets](https://antigravity.google/press), bundled in `docs/antigravity-icon.svg`. Codex's SVG retains its original black color.
 

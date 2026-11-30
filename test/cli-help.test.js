@@ -102,7 +102,7 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
     const f = fixture(t, { LANGUAGE: language });
     for (const [command, detail] of [
       ["--watch", "--bar-width"], ["setup", "--wrap-codex"], ["reset", "npm uninstall -g ai-battery"],
-      ["doctor", "--json"], ["hud", "autostart"], ["on", "codex|claude|antigravity|all"], ["off", "codex|claude|antigravity|all"],
+      ["doctor", "--json"], ["hud", "autostart"], ["on", "codex|claude|gemini|all"], ["off", "codex|claude|gemini|all"],
       ["capture-claude", "--no-header"], ["teardown", "npm uninstall -g ai-battery"],
       ["uninstall", "npm uninstall -g ai-battery"], ["install-claude-statusline", "--force"],
       ["uninstall-claude-statusline", "uninstall-claude-statusline"]
@@ -113,9 +113,13 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       assert.ok(result.stdout.includes(detail), command);
       assert.equal(result.stderr, "");
       if (command === "reset") {
-        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|antigravity\|hud\|tmux\|all\]/);
+        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|all\]/);
       }
       if (command === "setup") {
+        assert.match(result.stdout, /setup \[codex\|claude\|gemini\|tmux\|all\]/);
+        assert.ok(result.stdout.includes(language === "ko" ? "Codex 내장 첫 행" : "Codex's built-in first row"));
+        assert.match(result.stdout, /antigravity, agy/);
+        assert.doesNotMatch(result.stdout, /--configure-codex-statusline/);
         assert.doesNotMatch(result.stdout, /ai-battery-run/);
         assert.match(result.stdout, /ai-battery setup tmux/);
         assert.doesNotMatch(result.stdout, /ai-battery setup claude/);

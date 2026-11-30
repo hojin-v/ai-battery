@@ -8,7 +8,7 @@
 
 ## 공통 statusline
 
-기본 명령은 `ai-battery setup`입니다. 선택 옵션 `--configure-codex-statusline`을 추가하면 Codex 내장 첫 행을 다음과 같이 설정합니다. Claude와 Gemini(agy CLI) hook도 같은 항목 순서를 사용합니다.
+`ai-battery setup`은 Codex·Claude·Gemini를 모두 설정하며, Codex 내장 첫 행도 다음과 같이 설정합니다. `setup codex`, `setup claude`, `setup gemini`는 해당 도구만 설정합니다. Gemini는 `antigravity`·`agy`도 호환 대상 이름으로 받습니다. Claude와 Gemini(agy CLI) hook도 같은 항목 순서를 사용합니다.
 
 ```toml
 [tui]
@@ -16,9 +16,9 @@ status_line = ["model-with-reasoning", "current-dir", "git-branch", "branch-chan
 status_line_use_colors = false
 ```
 
-`setup`만 실행하면 Codex wrapper와 hook을 연결하며 기존 Codex 내장 첫 행은 유지합니다. `--no-wrap-codex`는 wrapper 설치만 생략합니다.
+이전 Codex 첫 행은 복구용으로 저장합니다. 기존 `--configure-codex-statusline` 옵션은 호환되지만 기본 동작에 이미 포함됩니다. `--no-wrap-codex`는 wrapper 설치만 생략하며 첫 행은 설정합니다.
 
-Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity-cli/settings.json`의 `statusLine`에 저장합니다. 다른 도구의 명령을 교체하려면 `ai-battery setup claude --force` 또는 `ai-battery setup antigravity --force`를 사용하세요. 기존 설정은 복구 기록에 먼저 저장합니다.
+Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity-cli/settings.json`의 `statusLine`에 저장합니다. 다른 도구의 명령을 교체하려면 `ai-battery setup claude --force` 또는 `ai-battery setup gemini --force`를 사용하세요. 기존 설정은 복구 기록에 먼저 저장합니다.
 
 `--usage-row`는 배터리 행을 항상 표시하고, `--no-usage-row`는 헤더만 남깁니다. 두 옵션 없이 setup을 다시 실행하면 자동 표시 방식으로 돌아갑니다. `AI_BATTERY_TMUX=row`는 tmux에서도 pane별 배터리 행을 유지합니다.
 
@@ -26,7 +26,7 @@ Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity
 
 `ai-battery config`는 터미널 안에서 설정창을 엽니다. `↑↓`로 도구 선택, `←→`로 순서 이동, Space로 표시/숨김, Enter로 저장, Esc로 취소합니다. 취소 시 순서와 표시 여부를 모두 보존합니다. 저장한 설정은 TUI·tmux·HUD에 공통 적용됩니다.
 
-스크립트에서는 `ai-battery config --provider-order antigravity,codex,claude`로 순서를 직접 지정하고, `ai-battery config --json`으로 현재 순서와 도구별 표시 여부를 읽습니다. 이 두 방식은 대화형 입력을 요구하지 않습니다.
+스크립트에서는 `ai-battery config --provider-order gemini,codex,claude`로 순서를 직접 지정하고, `ai-battery config --json`으로 현재 순서와 도구별 표시 여부를 읽습니다. 이 두 방식은 대화형 입력을 요구하지 않습니다. 저장된 설정과 JSON의 내부 키 `antigravity`는 이전 버전과 호환됩니다.
 
 ## 데이터와 표시
 
@@ -34,7 +34,7 @@ Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity
 | --- | --- | --- |
 | Codex | `codex` | `CODEX_HOME` 아래의 로컬 세션 `rate_limits` 이벤트 |
 | Claude | `claude` | statusline payload와 실제 429 제한 기록 |
-| Gemini | `antigravity` | [agy 공식 statusline hook](https://antigravity.google/docs/cli/statusline)의 `quota` |
+| Gemini | `gemini` (`antigravity`·`agy` 호환) | [agy 공식 statusline hook](https://antigravity.google/docs/cli/statusline)의 `quota` |
 
 배터리와 퍼센트는 5h 잔량, `5h HH:MM`은 해당 제한의 리셋 시각, `7d N%`는 주간 잔량입니다. Gemini는 현재 모델 계열의 버킷을 사용하며, 5h 정보 없이 주간 정보만 있으면 주간 잔량을 표시합니다. 수량만 제공되는 `remaining_amount`는 임의의 퍼센트로 바꾸지 않습니다.
 

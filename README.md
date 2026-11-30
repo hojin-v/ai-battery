@@ -30,13 +30,15 @@ claude
 agy
 ```
 
-setup은 Codex의 배터리 행과 Claude·Gemini의 statusline hook을 연결합니다. 데스크톱에도 표시하려면 `ai-battery hud`를 실행하세요.
+`ai-battery setup`은 세 도구를 모두 설정합니다. Codex의 첫 행과 배터리 행, Claude·Gemini의 statusline hook을 함께 연결합니다. 특정 도구만 설정하려면 아래 명령을 사용하세요. 데스크톱에도 표시하려면 `ai-battery hud`를 실행하세요.
 
 | 표시 이름 | 실행 명령 | 개별 설정 |
 | --- | --- | --- |
 | Codex | `codex` | `ai-battery setup codex` |
 | Claude | `claude` | `ai-battery setup claude` |
-| Gemini | `agy` | `ai-battery setup antigravity` |
+| Gemini | `agy` | `ai-battery setup gemini` |
+
+`gemini`가 기본 대상 이름이며 `antigravity`·`agy`도 호환됩니다.
 
 ## 터미널 표시
 
@@ -57,13 +59,7 @@ setup은 Codex의 배터리 행과 Claude·Gemini의 statusline hook을 연결�
 
 창을 좁히면 **10칸·전체 정보 → 5칸·전체 정보 → 5칸·5h 리셋 시각 → 10칸·잔량만 → 5칸·잔량만 → 4칸·잔량만** 순서로 줄어듭니다. 한 칸은 각각 10%·20%·25%이며, 숫자 퍼센트는 그대로 표시합니다.
 
-Codex는 기존 내장 statusline 설정을 유지합니다. Codex의 첫 행도 위 예시의 공통 항목으로 맞추려면 선택적으로 다음 명령을 실행하세요.
-
-```bash
-ai-battery setup codex --configure-codex-statusline
-```
-
-Claude·Gemini는 hook으로 첫 행을 그립니다. Windows의 Claude는 기본적으로 헤더와 연동 HUD를 사용하며, 터미널에도 배터리 행을 표시하려면 다음처럼 설정합니다.
+Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다. `setup`만 실행해도 공통 첫 행이 설정되며, 이전 설정은 `reset`으로 복원할 수 있도록 저장합니다. Windows의 Claude는 기본적으로 헤더와 연동 HUD를 사용하며, 터미널에도 배터리 행을 표시하려면 다음처럼 설정합니다.
 
 ```bash
 ai-battery setup claude --usage-row
@@ -114,21 +110,21 @@ ai-battery config
 
 ```bash
 ai-battery setup tmux
-ai-battery setup claude antigravity
+ai-battery setup claude gemini
 tmux
 ```
 
 터미널 배터리 행을 접고 HUD만 함께 사용할 수도 있습니다.
 
 ```bash
-ai-battery setup claude antigravity --no-usage-row
+ai-battery setup claude gemini --no-usage-row
 ai-battery hud
 ```
 
 | 작업 | 명령 |
 | --- | --- |
 | 사용량을 터미널에서 계속 확인 | `ai-battery --watch 2` |
-| 특정 도구만 확인 | `ai-battery --watch --provider antigravity` |
+| 특정 도구만 확인 | `ai-battery --watch --provider gemini` |
 | JSON 출력 | `ai-battery --json` |
 | 설치·연동 진단 | `ai-battery doctor` |
 | 도움말·상세 옵션 | `ai-battery -h` · `ai-battery setup --help` · `ai-battery hud --help` |
@@ -150,7 +146,7 @@ ai-battery setup
 ai-battery reset
 ```
 
-AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset antigravity`, `reset codex`, `reset hud`, `reset tmux`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
+AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
 
 패키지까지 삭제하려면 복원이 완료된 뒤 실행하세요.
 

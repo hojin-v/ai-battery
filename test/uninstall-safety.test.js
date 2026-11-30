@@ -9,7 +9,7 @@ import { cleanupBatteryArtifacts } from "../lib/core/uninstall.js";
 import { createIntegrationFiles } from "../lib/core/integration-files.js";
 import { createMacHudPlatform } from "../lib/platforms/macos/hud.js";
 import { windowsAutostartCleanupScript } from "../lib/platforms/windows/autostart-cleanup.js";
-import { codexWrapperScript } from "../bin/ai-battery.js";
+import { codexStatusLineMatches, codexWrapperScript } from "../bin/ai-battery.js";
 
 const CLI = fileURLToPath(new URL("../bin/ai-battery.js", import.meta.url));
 const posix = { skip: process.platform === "win32" };
@@ -40,13 +40,15 @@ function fixture(t) {
   return { root, home, state, data, codex, claude, env, write, clean, run };
 }
 
-test("explicit --no-wrap-codex leaves commands, settings, sessions and shell files unchanged", (t) => {
+test("--no-wrap-codex configures the first row while preserving commands, sessions and shell files", (t) => {
   const f = fixture(t);
   const original = f.write(path.join(f.root, "original", process.platform === "win32" ? "codex.cmd" : "codex"), "original Codex launcher\n");
   f.env.PATH = path.dirname(original) + path.delimiter + f.env.PATH;
   fs.chmodSync(original, 0o755);
+  const configPath = path.join(f.codex, "config.toml");
+  const originalConfig = '# user settings\nmodel = "custom-model"\n[tui]\nstatus_line = ["context-remaining"]\n';
+  f.write(configPath, originalConfig);
   const files = [
-    [path.join(f.codex, "config.toml"), '# user settings\nmodel = "custom-model"\n[tui]\nstatus_line = ["context-remaining"]\n'],
     [path.join(f.codex, "sessions", "keep.jsonl"), 'resume history\n'],
     [path.join(f.claude, "settings.json"), '{"statusLine":{"type":"command","command":"my-status"},"theme":"dark"}\n'],
     [path.join(f.home, ".bashrc"), 'export MY_SETTING=keep\n'],
@@ -57,10 +59,15 @@ test("explicit --no-wrap-codex leaves commands, settings, sessions and shell fil
   const result = f.run(["setup", "codex", "--no-wrap-codex", "--json"]);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(JSON.parse(result.stdout).codex.wrapperSetupSkipped, true);
+  assert.equal(JSON.parse(result.stdout).codex.statusLine.ok, true);
+  assert.equal(codexStatusLineMatches(fs.readFileSync(configPath, "utf8")), true);
+  assert.match(fs.readFileSync(configPath, "utf8"), /model = "custom-model"/);
   for (const [file, content] of files) assert.equal(fs.readFileSync(file, "utf8"), content, file);
   assert.equal(fs.existsSync(path.join(f.data, "bin", process.platform === "win32" ? "codex.cmd" : "codex")), false);
   assert.equal(fs.existsSync(path.join(f.home, ".local", "bin", "codex")), false);
-  assert.equal(fs.existsSync(path.join(f.state, "config.json")), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, "config.json"))).codexStatusLineBackup.text, originalConfig);
+  assert.equal(f.run(["reset", "codex", "--json"]).status, 0);
+  assert.equal(fs.readFileSync(configPath, "utf8"), originalConfig);
 });
 
 for (const targets of [[], ["codex"]]) {
@@ -84,6 +91,8 @@ for (const targets of [[], ["codex"]]) {
       const result = f.run(["setup", ...targets, "--json"]);
       assert.equal(result.status, 0, result.stderr + result.stdout);
       const wrapper = JSON.parse(result.stdout).codex.wrapperPath;
+      assert.equal(JSON.parse(result.stdout).codex.statusLine.ok, true);
+      assert.equal(codexStatusLineMatches(fs.readFileSync(path.join(f.codex, "config.toml"), "utf8")), true);
       assert.match(fs.readFileSync(wrapper, "utf8"), /AI_BATTERY_MANAGED_CODEX_WRAPPER/);
       f.env.PATH = path.dirname(wrapper) + path.delimiter + f.env.PATH;
       const doctor = JSON.parse(f.run(["doctor", "--json"]).stdout);
@@ -104,6 +113,63 @@ for (const targets of [[], ["codex"]]) {
     }
   });
 }
+
+for (const targets of [[], ["all"]]) {
+  test(`setup ${targets.join(" ")} configures every provider and the Codex first row without extra flags`, posix, t => {
+    const f = fixture(t);
+    const original = 'model = "keep"\n[tui]\nstatus_line = ["context-remaining"]\n';
+    const configPath = f.write(path.join(f.codex, "config.toml"), original);
+    const result = f.run(["setup", ...targets, "--json"]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const setup = JSON.parse(result.stdout);
+    assert.deepEqual(Object.keys(setup).sort(), ["antigravity", "claude", "codex"]);
+    assert.equal(setup.codex.ok, true);
+    assert.equal(setup.codex.statusLine.ok, true);
+    assert.equal(codexStatusLineMatches(fs.readFileSync(configPath, "utf8")), true);
+    assert.match(fs.readFileSync(configPath, "utf8"), /model = "keep"/);
+    assert.match(JSON.parse(fs.readFileSync(path.join(f.claude, "settings.json"))).statusLine.command, /capture-claude/);
+    assert.match(JSON.parse(fs.readFileSync(path.join(f.home, ".gemini", "antigravity-cli", "settings.json"))).statusLine.command, /capture-antigravity/);
+    const refreshed = f.run(["setup", "--json"]);
+    assert.equal(refreshed.status, 0, refreshed.stdout + refreshed.stderr);
+    assert.equal(JSON.parse(refreshed.stdout).codex.statusLine.alreadyConfigured, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, "config.json"))).codexStatusLineBackup.text, original);
+  });
+}
+
+for (const target of ["gemini", "antigravity", "agy"]) {
+  test(`setup ${target} configures only Gemini and supports the same alias for reset and display`, posix, t => {
+    const f = fixture(t);
+    const codexConfig = 'model = "keep"\n[tui]\nstatus_line = ["context-remaining"]\n';
+    const claudeConfig = '{"theme":"keep"}\n';
+    f.write(path.join(f.codex, "config.toml"), codexConfig);
+    f.write(path.join(f.claude, "settings.json"), claudeConfig);
+    const result = f.run(["setup", target, "--json"]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(Object.keys(JSON.parse(result.stdout)), ["antigravity"]);
+    assert.equal(fs.readFileSync(path.join(f.codex, "config.toml"), "utf8"), codexConfig);
+    assert.equal(fs.readFileSync(path.join(f.claude, "settings.json"), "utf8"), claudeConfig);
+    assert.equal(fs.existsSync(path.join(f.data, "bin", "codex")), false);
+    const shown = f.run(["--provider", target, "--active-provider", target, "--json"]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.deepEqual(JSON.parse(shown.stdout).results.map(row => row.provider), ["antigravity"]);
+    const ordered = f.run(["config", "--provider-order", `${target},codex,claude`, "--json"]);
+    assert.equal(ordered.status, 0, ordered.stderr);
+    assert.deepEqual(JSON.parse(ordered.stdout).providerOrder, ["antigravity", "codex", "claude"]);
+    assert.equal(f.run(["off", target]).status, 0);
+    assert.equal(JSON.parse(f.run(["config", "--json"]).stdout).providers.antigravity, false);
+    assert.equal(f.run(["on", target]).status, 0);
+    const reset = f.run(["reset", target, "--json"]);
+    assert.equal(reset.status, 0, reset.stdout + reset.stderr);
+    assert.equal(fs.existsSync(path.join(f.home, ".gemini", "antigravity-cli", "settings.json")), false);
+  });
+}
+
+test("provider-order rejects duplicate Gemini aliases before saving", t => {
+  const f = fixture(t);
+  const result = f.run(["config", "--provider-order", "gemini,agy"]);
+  assert.equal(result.status, 1);
+  assert.equal(fs.existsSync(path.join(f.state, "config.json")), false);
+});
 
 test("--no-wrap-codex skips setup without removing an existing integration", posix, (t) => {
   const f = fixture(t);
@@ -361,7 +427,7 @@ test("reset rejects invalid or misplaced targets without side effects", (t) => {
   }
   const help = f.run(["reset", "--help"]);
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|antigravity\|hud\|tmux\|all\]/);
+  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|all\]/);
 });
 
 test("reset accepts direct integration targets and preserves shared caches", (t) => {

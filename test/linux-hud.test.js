@@ -30,6 +30,9 @@ test("Linux HUD options accept desktop controls and reject Windows-specific opti
   });
   assert.equal(parseLinuxHudArgs(["autostart", "on"]).autostart, "on");
   assert.equal(parseLinuxHudArgs(["--stop"]).action, "stop");
+  for (const provider of ["gemini", "antigravity", "agy"]) {
+    assert.equal(parseLinuxHudArgs(["--provider", provider]).provider, "antigravity");
+  }
   for (const args of [["--interval"], ["--interval", "0"], ["--interval", "Infinity"], ["--provider", "invalid"],
     ["--dock-console"], ["--text", "white"], ["black"], ["start", "stop"], ["autostart", "invalid"]]) {
     assert.throws(() => parseLinuxHudArgs(args), /ai-battery hud --help/);

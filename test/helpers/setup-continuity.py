@@ -88,11 +88,11 @@ class Terminal:
 socket = str(root / 'tmux.sock')
 checks = []
 try:
-    initial_args = ['codex', '--configure-codex-statusline']
+    initial_args = ['codex']
     # 0.1.25–0.1.27 regressed to opt-in; create the old live session explicitly
     # when exercising an npm upgrade. New-source tests use the default path.
     if os.environ.get('AI_BATTERY_TEST_UPGRADE_TARBALL'):
-        initial_args.append('--wrap-codex')
+        initial_args.extend(['--wrap-codex', '--configure-codex-statusline'])
     first = setup(*initial_args)
     wrapper = Path(first['codex']['wrapperPath'])
     setup('tmux')
