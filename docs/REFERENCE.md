@@ -8,7 +8,7 @@
 
 ## 공통 statusline
 
-`ai-battery setup --configure-codex-statusline`은 Codex 내장 첫 행을 다음과 같이 설정합니다. Claude와 Gemini(agy CLI) hook도 같은 항목 순서를 사용합니다.
+기본 명령은 `ai-battery setup`입니다. 선택 옵션 `--configure-codex-statusline`을 추가하면 Codex 내장 첫 행을 다음과 같이 설정합니다. Claude와 Gemini(agy CLI) hook도 같은 항목 순서를 사용합니다.
 
 ```toml
 [tui]

@@ -19,7 +19,7 @@ Node.js 18 이상이 필요합니다. macOS·Linux·WSL에서 Codex 터미널 �
 
 ```bash
 npm install -g ai-battery
-ai-battery setup --configure-codex-statusline
+ai-battery setup
 ```
 
 이후 새 터미널에서 기존 명령을 그대로 실행하세요. 현재 터미널에 적용할 때는 setup이 안내하는 `source` 명령을 사용합니다.
@@ -30,11 +30,11 @@ claude
 agy
 ```
 
-위 setup은 Codex의 배터리 행, Claude·Gemini의 statusline hook과 **공통 1행 항목**을 함께 설정합니다. 데스크톱에도 표시하려면 `ai-battery hud`를 실행하세요.
+setup은 Codex의 배터리 행과 Claude·Gemini의 statusline hook을 연결합니다. 데스크톱에도 표시하려면 `ai-battery hud`를 실행하세요.
 
 | 표시 이름 | 실행 명령 | 개별 설정 |
 | --- | --- | --- |
-| Codex | `codex` | `ai-battery setup codex --configure-codex-statusline` |
+| Codex | `codex` | `ai-battery setup codex` |
 | Claude | `claude` | `ai-battery setup claude` |
 | Gemini | `agy` | `ai-battery setup antigravity` |
 
@@ -57,7 +57,13 @@ agy
 
 창을 좁히면 **10칸·전체 정보 → 5칸·전체 정보 → 5칸·5h 리셋 시각 → 10칸·잔량만 → 5칸·잔량만 → 4칸·잔량만** 순서로 줄어듭니다. 한 칸은 각각 10%·20%·25%이며, 숫자 퍼센트는 그대로 표시합니다.
 
-Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다. 기존 Codex 첫 행을 유지하려면 `--configure-codex-statusline` 없이 `ai-battery setup`을 실행하세요. Windows의 Claude는 기본적으로 헤더와 연동 HUD를 사용하며, 터미널에도 배터리 행을 표시하려면 다음처럼 설정합니다.
+Codex는 기존 내장 statusline 설정을 유지합니다. Codex의 첫 행도 위 예시의 공통 항목으로 맞추려면 선택적으로 다음 명령을 실행하세요.
+
+```bash
+ai-battery setup codex --configure-codex-statusline
+```
+
+Claude·Gemini는 hook으로 첫 행을 그립니다. Windows의 Claude는 기본적으로 헤더와 연동 HUD를 사용하며, 터미널에도 배터리 행을 표시하려면 다음처럼 설정합니다.
 
 ```bash
 ai-battery setup claude --usage-row
@@ -133,7 +139,7 @@ ai-battery hud
 
 ```bash
 npm install -g ai-battery@latest
-ai-battery setup --configure-codex-statusline
+ai-battery setup
 ```
 
 새 세션에서 적용됩니다. 실행 중인 HUD도 다시 시작하세요. 로그인 자동 실행을 사용 중이면 `ai-battery hud autostart on`으로 등록 경로를 갱신합니다.
