@@ -1,12 +1,24 @@
+function Set-HudControlVisible($Control, [bool]$Visible) {
+  # Visible reads false when a parent is hidden; Tag records the intended state.
+  if ($Control.Tag -ne $Visible) {
+    $Control.Visible = $Visible
+    $Control.Tag = $Visible
+  }
+}
+
 function Set-HudBatteryImage($Box, [Nullable[int]]$Percent, [bool]$Running) {
-  $oldImage = $Box.Image
-  $Box.Image = New-BatteryImage $Percent $Running 36 16 $false
-  $Box.AccessibleName = if ($null -eq $Percent) { "--" } else { [string][int]$Percent }
-  $Box.ForeColor = Get-HudBatteryTextColor $Running
-  $Box.Visible = $true
-  $Box.Tag = $true
-  $Box.Invalidate()
-  if ($oldImage) { $oldImage.Dispose() }
+  if (-not $script:hudBatteryRenderKeys) { $script:hudBatteryRenderKeys = @{} }
+  $key = "$Percent|$Running|$script:hudScale|$script:hudDarkText"
+  if (-not $Box.Image -or $script:hudBatteryRenderKeys[$Box] -ne $key) {
+    $image = New-BatteryImage $Percent $Running 36 16 $false
+    $oldImage = $Box.Image
+    $Box.AccessibleName = if ($null -eq $Percent) { "--" } else { [string][int]$Percent }
+    $Box.ForeColor = Get-HudBatteryTextColor $Running
+    $Box.Image = $image
+    $script:hudBatteryRenderKeys[$Box] = $key
+    if ($oldImage) { $oldImage.Dispose() }
+  }
+  Set-HudControlVisible $Box $true
 }
 
 function New-HudGlyphImage([string]$Kind, [System.Drawing.Color]$Color, [int]$Width = 21, [int]$Height = 18) {
@@ -147,28 +159,24 @@ function Set-HudMetricLabel($Label, [string]$Value, [System.Drawing.Color]$Color
   $Label.ForeColor = $Color
   if ([string]::IsNullOrWhiteSpace($Value)) {
     $Label.Width = 0
-    $Label.Visible = $false
-    $Label.Tag = $false
+    Set-HudControlVisible $Label $false
   } else {
     $Label.Width = if ($null -ne $FixedWidth -and $FixedWidth -gt 0) {
       [int]$FixedWidth
     } else {
       (Get-LabelTextWidth $Label) + (Scale-HudValue 1)
     }
-    $Label.Visible = $true
-    $Label.Tag = $true
+    Set-HudControlVisible $Label $true
   }
 }
 
 function Set-HudDivider($Divider, [string]$Value) {
   if ([string]::IsNullOrWhiteSpace($Value)) {
-    $Divider.Visible = $false
+    Set-HudControlVisible $Divider $false
     $Divider.Width = 0
-    $Divider.Tag = $false
   } else {
-    $Divider.Visible = $true
+    Set-HudControlVisible $Divider $true
     $Divider.Width = Scale-HudValue 1
-    $Divider.Tag = $true
   }
 }
 
@@ -190,12 +198,12 @@ function Get-SharedHudColumnWidth([string[]]$Values, [int]$Minimum = 0) {
   return [int]$width
 }
 
-function Set-HudParts($Parts, $PrefixLabel, $BatteryBox, $Divider1, $ResetLabel, $Divider2, $WeekLabel, $ExtraLabel, [Nullable[int]]$ResetWidth = $null, [Nullable[int]]$WeekWidth = $null) {
+function Set-HudParts($Parts, $PrefixLabel, $BatteryBox, $Divider1, $ResetLabel, $Divider2, $WeekLabel, $ExtraLabel, [Nullable[int]]$ResetWidth = $null, [Nullable[int]]$WeekWidth = $null, [Nullable[int]]$PrefixWidth = $null) {
   $PrefixLabel.Text = $Parts.Prefix
   $PrefixLabel.ForeColor = $Parts.TextColor
-  $PrefixLabel.Width = Scale-HudValue 48
-  $PrefixLabel.Visible = $true
-  $PrefixLabel.Tag = $true
+  $PrefixLabel.Width = if ($null -ne $PrefixWidth) { [int]$PrefixWidth } else { [math]::Max((Scale-HudValue 48), (Get-LabelTextWidth $PrefixLabel) + (Scale-HudValue 1)) }
+  Set-HudControlVisible $PrefixLabel $true
+  $BatteryBox.Width = Scale-HudValue 42
   Set-HudBatteryImage $BatteryBox $Parts.Percent $Parts.Running
   Set-HudDivider $Divider1 $Parts.ResetValue
   Set-HudMetricLabel $ResetLabel $Parts.ResetValue $Parts.TextColor $ResetWidth
@@ -206,8 +214,7 @@ function Set-HudParts($Parts, $PrefixLabel, $BatteryBox, $Divider1, $ResetLabel,
 
 function Set-HudControlsVisible($Controls, [bool]$Visible) {
   foreach ($control in $Controls) {
-    $control.Visible = $Visible
-    $control.Tag = $Visible
+    Set-HudControlVisible $control $Visible
   }
 }
 
@@ -242,39 +249,30 @@ function Resize-HudToContent {
 
   $oldRight = $form.Left + $form.Width
   $oldBottom = $form.Top + $form.Height
-  $codexWidth = $(if ($script:codexRowVisible) { Get-HudControlsWidth $codexHudControls } else { 0 })
-  $claudeWidth = $(if ($script:claudeRowVisible) { Get-HudControlsWidth $claudeHudControls } else { 0 })
-  $bothRows = $script:codexRowVisible -and $script:claudeRowVisible
-  if ($providerDivider) {
-    $providerDivider.Visible = $bothRows
-    $providerDivider.Tag = $bothRows
-  }
+  $visibleCount = @($script:hudVisibleProviders).Count
+  if ($providerDivider) { $providerDivider.Visible = $false; $providerDivider.Tag = $false }
   if ($script:dockTuiStatusline) {
     Set-DockedTuiWindowRegion
     Sync-HitFormBounds
     return
   }
-  $contentWidth = [math]::Max($codexWidth, $claudeWidth)
-  $desiredWidth = $panel.Padding.Left + $panel.Padding.Right +
-    $contentWidth +
-    (Scale-HudValue 1)
-  $desiredWidth = [math]::Max((Scale-HudValue 150), [int][math]::Ceiling($desiredWidth))
-
-  $desiredHeight = [int]$(if ($bothRows) { $script:hudTwoRowHeight } else { $script:hudOneRowHeight })
-  if ($bothRows) {
-    $panel.RowStyles[0] = [System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 50)
-    $panel.RowStyles[1] = [System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 50)
-  } elseif ($script:claudeRowVisible) {
-    $panel.RowStyles[0] = [System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 0)
-    $panel.RowStyles[1] = [System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100)
-  } else {
-    $panel.RowStyles[0] = [System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100)
-    $panel.RowStyles[1] = [System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 0)
+  $contentWidth = 0
+  foreach ($name in $script:hudVisibleProviders) {
+    $contentWidth = [math]::Max($contentWidth, (Get-HudControlsWidth $script:hudProviderRows[$name].Controls))
+  }
+  $desiredWidth = [math]::Max((Scale-HudValue 150), $panel.Padding.Left + $panel.Padding.Right + $contentWidth + (Scale-HudValue 1))
+  $rowHeight = $script:hudTwoRowHeight - $script:hudOneRowHeight
+  $desiredHeight = $script:hudOneRowHeight + [math]::Max(0, $visibleCount - 1) * $rowHeight
+  for ($i = 0; $i -lt 3; $i += 1) {
+    $sizeType = if ($i -lt $visibleCount) { [System.Windows.Forms.SizeType]::Percent } else { [System.Windows.Forms.SizeType]::Absolute }
+    $height = if ($i -lt $visibleCount) { 100 / [math]::Max(1, $visibleCount) } else { 0 }
+    $style = $panel.RowStyles[$i]
+    if ($style.SizeType -ne $sizeType) { $style.SizeType = $sizeType }
+    if ([math]::Abs($style.Height - $height) -gt 0.01) { $style.Height = $height }
   }
 
   if (([math]::Abs($form.Width - $desiredWidth) -gt 1) -or ($form.Height -ne $desiredHeight)) {
-    $form.Width = $desiredWidth
-    $form.Height = $desiredHeight
+    $form.Size = [System.Drawing.Size]::new($desiredWidth, $desiredHeight)
     $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
     $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
     $form.Location = [System.Drawing.Point]::new([int]$newX, [int]$newY)
@@ -284,6 +282,9 @@ function Resize-HudToContent {
 }
 
 function Show-HudMessage([string]$Message) {
+  $key = "message:$Message|$script:hudScale|$script:hudDarkText"
+  if ($script:hudVisualKey -eq $key) { return }
+  $script:hudVisualKey = $null
   $codexPrefixLabel.Text = $Message
   $codexPrefixLabel.ForeColor = Get-HudMutedTextColor
   $codexPrefixLabel.Width = (Get-LabelTextWidth $codexPrefixLabel) + (Scale-HudValue 1)
@@ -308,9 +309,14 @@ function Show-HudMessage([string]$Message) {
   if ($oldImage) { $oldImage.Dispose() }
   $script:codexRowVisible = $true
   $script:claudeRowVisible = $false
-  $codexRow.Visible = $true
-  $claudeRow.Visible = $false
+  Set-HudControlVisible $codexRow $true
+  Set-HudControlVisible $claudeRow $false
+  Set-HudControlVisible $antigravityRow $false
+  Set-HudControlsVisible $antigravityHudControls $false
+  $script:hudVisibleProviders = @("codex")
+  if (-not $script:dockTuiStatusline -and $panel.GetRow($codexRow) -ne 0) { $panel.SetRow($codexRow, 0) }
   Resize-HudToContent
+  $script:hudVisualKey = $key
 }
 
 function Update-HudFromSnapshot($Snapshot) {
@@ -323,35 +329,51 @@ function Update-HudFromSnapshot($Snapshot) {
 
   try {
     $texts = ConvertTo-HudTexts $Snapshot
+    # Timestamps and fetch metadata do not affect the frame. Keep polling and
+    # caching fresh snapshots, but leave an identical screen untouched.
+    $visualRows = @($texts.Rows | ForEach-Object {
+      @{ Provider = $_.Provider; Prefix = $_.Parts.Prefix; Percent = $_.Parts.Percent;
+         Running = $_.Parts.Running; Color = $_.Parts.TextColor.ToArgb();
+         Reset = $_.Parts.ResetValue; Week = $_.Parts.WeekValue; Extra = $_.Parts.ExtraText }
+    })
+    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText } | ConvertTo-Json -Depth 5 -Compress)
+    if ($script:hudVisualKey -eq $key) {
+      Invalidate-DockedTuiIfChanged $Snapshot
+      Update-HudVisibilityForFullscreen
+      return
+    }
+    $script:hudVisualKey = $null
     $script:codexRowVisible = [bool]$texts.CodexVisible
     $script:claudeRowVisible = [bool]$texts.ClaudeVisible
-    $resetValues = @()
-    $weekValues = @()
-    if ($texts.CodexVisible) {
-      if ($texts.Codex.ResetValue) { $resetValues += $texts.Codex.ResetValue }
-      if ($texts.Codex.WeekValue) { $weekValues += $texts.Codex.WeekValue }
-    }
-    if ($texts.ClaudeVisible) {
-      if ($texts.Claude.ResetValue) { $resetValues += $texts.Claude.ResetValue }
-      if ($texts.Claude.WeekValue) { $weekValues += $texts.Claude.WeekValue }
-    }
+    $script:hudVisibleProviders = @($texts.Rows | ForEach-Object { $_.Provider })
+    $prefixValues = @($texts.Rows | ForEach-Object { $_.Parts.Prefix })
+    $resetValues = @($texts.Rows | ForEach-Object { $_.Parts.ResetValue } | Where-Object { $_ })
+    $weekValues = @($texts.Rows | ForEach-Object { $_.Parts.WeekValue } | Where-Object { $_ })
     $resetWidth = Get-SharedHudColumnWidth $resetValues
     $weekWidth = Get-SharedHudColumnWidth $weekValues
-    if ($texts.CodexVisible) {
-      $codexRow.Visible = $true
-      Set-HudParts $texts.Codex $codexPrefixLabel $codexIconLabel $codexDivider1 $codexResetLabel $codexDivider2 $codexWeekLabel $codexExtraLabel $resetWidth $weekWidth
-    } else {
-      $codexRow.Visible = $false
-      Set-HudControlsVisible $codexHudControls $false
-    }
-    if ($texts.ClaudeVisible) {
-      $claudeRow.Visible = $true
-      Set-HudParts $texts.Claude $claudePrefixLabel $claudeIconLabel $claudeDivider1 $claudeResetLabel $claudeDivider2 $claudeWeekLabel $claudeExtraLabel $resetWidth $weekWidth
-    } else {
-      $claudeRow.Visible = $false
-      Set-HudControlsVisible $claudeHudControls $false
-    }
+    $prefixWidth = Get-SharedHudColumnWidth $prefixValues 48
+    $panel.SuspendLayout()
+    try {
+      foreach ($name in $script:hudProviderRows.Keys) {
+        $entry = $script:hudProviderRows[$name]
+        if ($script:hudVisibleProviders -notcontains $name) { Set-HudControlVisible $entry.Row $false }
+      }
+      $index = 0
+      foreach ($row in $texts.Rows) {
+        $entry = $script:hudProviderRows[$row.Provider]
+        if (-not $entry) { continue }
+        $c = $entry.Controls
+        $entry.Row.SuspendLayout()
+        try {
+          Set-HudParts $row.Parts ($c[0]) ($c[1]) ($c[2]) ($c[3]) ($c[4]) ($c[5]) ($c[6]) $resetWidth $weekWidth $prefixWidth
+        } finally { $entry.Row.ResumeLayout() }
+        if (-not $script:dockTuiStatusline -and $panel.GetRow($entry.Row) -ne $index) { $panel.SetRow($entry.Row, $index) }
+        Set-HudControlVisible $entry.Row $true
+        $index += 1
+      }
+    } finally { $panel.ResumeLayout() }
     Resize-HudToContent
+    $script:hudVisualKey = $key
   } catch {
     Show-HudMessage "AI Battery unavailable"
   }

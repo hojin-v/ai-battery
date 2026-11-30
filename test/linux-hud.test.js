@@ -284,7 +284,7 @@ async function linuxSessionScenario() {
     assert.ok(view.labels.includes("새로고침"));
     assert.ok(view.labels.includes("AI Battery 종료"));
     const artwork = fs.readFileSync(initial.icon, "utf8");
-    assert.match(artwork, /#315CFF/);
+    assert.match(artwork, /#000000/);
     assert.match(artwork, /#D97706/);
     assert.equal(fs.readFileSync(initial.detailImage, "utf8"), fs.readFileSync(path.join(env.AI_BATTERY_STATE_DIR, "macos-menu-detail.svg"), "utf8"));
     assert.match(fs.readFileSync(initial.detailImage, "utf8"), /width="392"/);

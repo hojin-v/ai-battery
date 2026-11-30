@@ -243,11 +243,21 @@ Claude Code provides rate-limit usage and reset times through the built-in `stat
 <img src="../../claude-statusline-preview.svg" alt="Claude statusLine preview showing colored AI Battery bars" width="940">
 
 ```text
-Opus high · ~/Projects · main                               83% context left
+Opus high · ~/Projects · main · +12 -3 · 83% context left
 Codex 71% │ 5h 00:47 │ 7d 90%  Claude 76% │ 5h 00:47 │ 7d 59%
 ```
 
-The first line shows the model, reasoning level, workspace root, and git branch, with remaining Claude context pinned to the right edge. The second line shows Codex and Claude usage in the same format.
+The first line follows Codex's order: model and reasoning level, current directory, git branch, committed branch changes against the default branch (`+added -deleted`), then remaining context. All fields appear inline. The second line shows tool usage.
+
+The agy CLI is displayed as `Gemini` throughout AI Battery and uses the same header renderer and the [official statusline JSON hook](https://antigravity.google/docs/cli/statusline). Configure it with `ai-battery setup antigravity`; restore the previous hook with `ai-battery reset antigravity`. Existing custom commands are preserved unless `--force` is passed. An empty built-in hook can be configured directly. Quota percentages come from documented `quota.remaining_fraction` buckets. Periods stay fixed: the battery uses 5h remaining, `5h HH:MM` shows its reset time, and `7d N%` shows weekly remaining, even when it is lower. Weekly-only payloads show weekly remaining without substituting the weekly reset time for 5h. Unknown percentages and expired readings stay unknown until a fresh payload arrives. Account email and transcript contents are not cached.
+
+`ai-battery setup codex --configure-codex-statusline` enables `model-with-reasoning`, `current-dir`, `git-branch`, `branch-changes`, and `context-remaining`, with colors off. Plain setup preserves existing Codex statusline settings.
+
+As the terminal narrows, usage rows use 10 cells with full details, 5 with full details, 5 with only the 5h reset time, then 10, 5 or 4 with percentages only. Each cell represents 10%, 20% or 25%; numeric percentages stay unchanged.
+
+Run `ai-battery config` to open the inline editor: ↑↓ selects a tool, ←→ moves it, Space shows/hides it, Enter saves, and Esc cancels. The preview updates while editing. Both order and visibility are shared by the TUI, tmux and desktop HUD. For scripts, use `ai-battery config --provider-order antigravity,codex,claude` or read settings with `config --json`. The default order is `codex,claude,antigravity`. Header field order is fixed.
+
+The Linux/macOS panel uses the transparent official agy SVG from the [official press assets](https://antigravity.google/press), bundled in `docs/antigravity-icon.svg`. Codex's SVG retains its original black color.
 
 Setup:
 

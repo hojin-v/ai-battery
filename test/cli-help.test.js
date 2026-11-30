@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cliLanguage, helpText } from "../lib/core/cli-help.js";
 import { createMacHudPlatform } from "../lib/platforms/macos/hud.js";
+import { detectSystemUiLocale } from "../lib/platforms/ui-language.js";
 
 const CLI = fileURLToPath(new URL("../bin/ai-battery.js", import.meta.url));
 const HUD = fileURLToPath(new URL("../bin/ai-battery-hud.js", import.meta.url));
@@ -41,6 +42,30 @@ test("CLI follows language preferences and locale precedence with English fallba
   assert.equal(cliLanguage({}, "en-US"), "en");
 });
 
+test("neutral WSL locales defer to Windows UI language while explicit choices take precedence", () => {
+  const locale = detectSystemUiLocale({ platform: "linux", wsl: true, run(command, args, options) {
+    assert.equal(command, "powershell.exe");
+    assert.ok(args.includes("[Globalization.CultureInfo]::CurrentUICulture.Name"));
+    assert.ok(options.timeout <= 1500);
+    return "ko-KR\r\n";
+  } });
+  assert.equal(cliLanguage({ LC_ALL: "C.UTF-8", LANG: "C.UTF-8" }, locale), "ko");
+  assert.equal(cliLanguage({ LANG: "POSIX" }, locale), "ko");
+  assert.equal(cliLanguage({ LANGUAGE: "en", LC_ALL: "C.UTF-8" }, locale), "en");
+  assert.equal(cliLanguage({ LC_ALL: "en_US.UTF-8" }, locale), "en");
+  assert.equal(cliLanguage({ LANGUAGE: "C", LANG: "ko_KR.UTF-8" }, locale), "en");
+  assert.equal(detectSystemUiLocale({ platform: "linux", wsl: true, run() { throw new Error("interop unavailable"); } }), null);
+});
+
+test("system UI locale detection reads macOS language preferences and Linux message locale", () => {
+  assert.equal(detectSystemUiLocale({ platform: "darwin", wsl: false, run(command, args) {
+    assert.equal(command, "defaults");
+    assert.deepEqual(args, ["read", "-g", "AppleLanguages"]);
+    return '(\n    "ko-KR",\n    "en-US"\n)';
+  } }), "ko-KR");
+  assert.equal(detectSystemUiLocale({ platform: "linux", wsl: false, read() { return 'LANG=en_US.UTF-8\nLC_MESSAGES="ko_KR.UTF-8"\n'; } }), "ko_KR.UTF-8");
+});
+
 for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
   test(`${language} top-level help stays compact and points to detailed help`, (t) => {
     const f = fixture(t, { LANGUAGE: language });
@@ -51,9 +76,9 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
     assert.ok(result.stdout.includes(language === "ko" ? "명령:" : "Commands:"));
     assert.ok(result.stdout.trim().split("\n").length <= 28);
     const commands = result.stdout.split("\n")
-      .filter((line) => /^  (setup|hud|on \/ off|reset|doctor)\s/.test(line))
+      .filter((line) => /^  (setup|hud|config|reset|doctor)\s/.test(line))
       .map((line) => line.trim().split(/\s{2,}/)[0]);
-    assert.deepEqual(commands.slice(0, 3), ["setup", "hud", "on / off"]);
+    assert.deepEqual(commands.slice(0, 3), ["setup", "hud", "config"]);
     assert.doesNotMatch(result.stdout, /^  show\s/m);
     assert.match(result.stdout, /reset\s+.+/);
     assert.doesNotMatch(result.stdout, /reset settings/);
@@ -77,7 +102,7 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
     const f = fixture(t, { LANGUAGE: language });
     for (const [command, detail] of [
       ["--watch", "--bar-width"], ["setup", "--wrap-codex"], ["reset", "npm uninstall -g ai-battery"],
-      ["doctor", "--json"], ["hud", "autostart"], ["on", "codex|claude|all"], ["off", "codex|claude|all"],
+      ["doctor", "--json"], ["hud", "autostart"], ["on", "codex|claude|antigravity|all"], ["off", "codex|claude|antigravity|all"],
       ["capture-claude", "--no-header"], ["teardown", "npm uninstall -g ai-battery"],
       ["uninstall", "npm uninstall -g ai-battery"], ["install-claude-statusline", "--force"],
       ["uninstall-claude-statusline", "uninstall-claude-statusline"]
@@ -88,7 +113,7 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       assert.ok(result.stdout.includes(detail), command);
       assert.equal(result.stderr, "");
       if (command === "reset") {
-        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|hud\|tmux\|all\]/);
+        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|antigravity\|hud\|tmux\|all\]/);
       }
       if (command === "setup") {
         assert.doesNotMatch(result.stdout, /ai-battery-run/);

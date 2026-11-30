@@ -21,7 +21,7 @@ param(
   [Int64]$DockWindowHandle = 0,
   [Int64]$DockSession = 0,
   [int]$DockOwnerPid = 0,
-  [ValidateSet("", "codex", "claude")]
+  [ValidateSet("", "codex", "claude", "antigravity")]
   [string]$DockProvider = "",
   [string]$DockMarkerPath = "",
   [ValidateSet("bottom", "tabs")]
@@ -380,8 +380,7 @@ $script:initialHudSnapshot = Read-InitialHudSnapshot
 
 if ($Once) {
   $texts = Get-Texts
-  if ($texts.CodexVisible) { Write-Output "$($texts.Codex.Prefix)[battery]$($texts.Codex.Suffix)" }
-  if ($texts.ClaudeVisible) { Write-Output "$($texts.Claude.Prefix)[battery]$($texts.Claude.Suffix)" }
+  foreach ($row in $texts.Rows) { Write-Output "$($row.Parts.Prefix)[battery]$($row.Parts.Suffix)" }
   exit 0
 }
 
@@ -411,6 +410,9 @@ if ($Mode -eq "tray") {
   $claudeRow = New-StatusMenuRow $trayFont
   $menu.Items.Add($codexRow.Host) | Out-Null
   $menu.Items.Add($claudeRow.Host) | Out-Null
+  $antigravityRow = New-StatusMenuRow $trayFont
+  $menu.Items.Add($antigravityRow.Host) | Out-Null
+  $trayRows = @{ codex = $codexRow; claude = $claudeRow; antigravity = $antigravityRow }
   $menu.Items.Add("-") | Out-Null
   $refreshItem = $menu.Items.Add("Refresh")
   $exitItem = $menu.Items.Add("Exit")
@@ -431,11 +433,8 @@ if ($Mode -eq "tray") {
     if ($oldIcon) { $oldIcon.Dispose() }
 
     $shortParts = @()
-    if ($Texts.CodexVisible) {
-      $shortParts += $(if ($null -ne $Texts.CodexResult.percentRemaining) { "Codex $($Texts.CodexResult.percentRemaining)%" } else { "Codex --%" })
-    }
-    if ($Texts.ClaudeVisible) {
-      $shortParts += $(if ($null -ne $Texts.ClaudeResult.percentRemaining) { "Claude $($Texts.ClaudeResult.percentRemaining)%" } else { "Claude --%" })
+    foreach ($row in $Texts.Rows) {
+      $shortParts += $(if ($null -ne $row.Result.percentRemaining) { "$($row.Name) $($row.Result.percentRemaining)%" } else { "$($row.Name) --%" })
     }
     $notifyIcon.Text = Limit-Text "AI Battery: $($shortParts -join ', ')" 63
   }
@@ -443,15 +442,21 @@ if ($Mode -eq "tray") {
   function Update-Tray {
     try {
       $texts = Get-Texts
-      $codexRow.Host.Visible = $texts.CodexVisible
-      $claudeRow.Host.Visible = $texts.ClaudeVisible
-      $codexLine = if ($texts.CodexVisible) { Get-LineText $texts.Codex } else { "" }
-      $claudeLine = if ($texts.ClaudeVisible) { Get-LineText $texts.Claude } else { "" }
-      if ($texts.CodexVisible) { Set-StatusMenuRow $codexRow $texts.Codex }
-      if ($texts.ClaudeVisible) { Set-StatusMenuRow $claudeRow $texts.Claude }
-
+      foreach ($entry in $trayRows.Values) { $entry.Host.Visible = $false }
+      $lines = @()
+      $index = 0
+      foreach ($row in $texts.Rows) {
+        $entry = $trayRows[$row.Provider]
+        if (-not $entry) { continue }
+        $entry.Host.Visible = $true
+        $menu.Items.Remove($entry.Host)
+        $menu.Items.Insert($index, $entry.Host)
+        Set-StatusMenuRow $entry $row.Parts
+        $lines += Get-LineText $row.Parts
+        $index += 1
+      }
       Set-SingleNotifyIcon $texts
-      $script:lastBalloonText = (@($codexLine, $claudeLine) | Where-Object { $_ }) -join "`n"
+      $script:lastBalloonText = $lines -join "`n"
     } catch {
       Set-StatusMenuRow $codexRow @{
         Prefix = "Codex  "
@@ -486,6 +491,7 @@ if ($Mode -eq "tray") {
     $notifyIcon.Visible = $false
     Dispose-StatusMenuRow $codexRow
     Dispose-StatusMenuRow $claudeRow
+    Dispose-StatusMenuRow $antigravityRow
     if ($notifyIcon.Icon) { $notifyIcon.Icon.Dispose() }
     $notifyIcon.Dispose()
     $trayFont.Dispose()
@@ -523,6 +529,7 @@ $script:dockTuiResponsiveLayoutName = ""
 $script:dockTuiResponsiveThresholds = ""
 $script:dockOuterBorderColor = [System.Drawing.Color]::FromArgb(72, 72, 72)
 $form = New-Object System.Windows.Forms.Form
+Enable-HudDoubleBuffering $form
 $form.Text = "AI Battery"
 $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
 $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
@@ -593,8 +600,9 @@ $font = New-HudMainFont
 $symbolFont = New-HudSymbolFont
 
 $panel = New-Object System.Windows.Forms.TableLayoutPanel
+Enable-HudDoubleBuffering $panel
 $panel.Dock = [System.Windows.Forms.DockStyle]::Fill
-$panel.RowCount = $(if ($script:dockTuiStatusline) { 1 } else { 2 })
+$panel.RowCount = $(if ($script:dockTuiStatusline) { 1 } else { 3 })
 $panel.ColumnCount = 1
 $panel.GrowStyle = [System.Windows.Forms.TableLayoutPanelGrowStyle]::FixedSize
 $panel.Padding = if ($script:dockTuiStatusline) {
@@ -608,11 +616,13 @@ $panel.BackColor = $script:hudSurfaceBackColor
 $panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, $(if ($script:dockTuiStatusline) { 100 } else { 50 }))) | Out-Null
 if (-not $script:dockTuiStatusline) {
   $panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 50)) | Out-Null
+  $panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 0)) | Out-Null
 }
 $panel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100)) | Out-Null
 
 function New-HudRow {
   $row = New-Object System.Windows.Forms.FlowLayoutPanel
+  Enable-HudDoubleBuffering $row
   $row.Dock = [System.Windows.Forms.DockStyle]::Fill
   $row.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
   $row.WrapContents = $false
@@ -730,7 +740,7 @@ function Get-TuiTextWidth([string]$Value, $DrawFont) {
   return [int]$size.Width
 }
 
-function Get-TuiProviderDisplayValues($Result, [string]$Name, [int]$BarWidth, [bool]$ShowWindows) {
+function Get-TuiProviderDisplayValues($Result, [string]$Name, [int]$BarWidth, [bool]$ShowWindows, [bool]$PrimaryOnly = $false) {
   $percent = if ($Result -and $Result.ok -and $null -ne $Result.percentRemaining) { [int]$Result.percentRemaining } else { $null }
   $values = [ordered]@{
     Prefix = $Name + " "
@@ -742,7 +752,7 @@ function Get-TuiProviderDisplayValues($Result, [string]$Name, [int]$BarWidth, [b
   if ($ShowWindows -and $Result -and $Result.primary) {
     $values.Primary = "$(Get-WindowText $Result.primary.windowMinutes)  $(Get-ResetClock $Result.primary)"
   }
-  if ($ShowWindows -and $Result -and $Result.secondary) {
+  if ($ShowWindows -and -not $PrimaryOnly -and $Result -and $Result.secondary) {
     $values.Secondary = "$(Get-WindowText $Result.secondary.windowMinutes)  $([int]$Result.secondary.remainingPercent)%"
     if ($Result.secondary.remainingPercent -le 10 -and -not $Result.secondary.resetPassed) {
       $values.Secondary += " $(Get-ResetClock $Result.secondary)"
@@ -751,8 +761,8 @@ function Get-TuiProviderDisplayValues($Result, [string]$Name, [int]$BarWidth, [b
   return [PSCustomObject]$values
 }
 
-function Get-TuiProviderDisplayWidth($Result, [string]$Name, $DrawFont, [int]$BarWidth, [bool]$ShowWindows) {
-  $values = Get-TuiProviderDisplayValues $Result $Name $BarWidth $ShowWindows
+function Get-TuiProviderDisplayWidth($Result, [string]$Name, $DrawFont, [int]$BarWidth, [bool]$ShowWindows, [bool]$PrimaryOnly = $false) {
+  $values = Get-TuiProviderDisplayValues $Result $Name $BarWidth $ShowWindows $PrimaryOnly
   $width = (Get-TuiTextWidth $values.Prefix $DrawFont) +
     (Get-TuiTextWidth $values.Bar $DrawFont) +
     (Get-TuiTextWidth $values.Percent $DrawFont)
@@ -766,38 +776,32 @@ function Get-TuiProviderDisplayWidth($Result, [string]$Name, $DrawFont, [int]$Ba
   return $width
 }
 
-function Get-DockedTuiResponsiveLayout($Codex, $Claude, $DrawFont, [int]$AvailableWidth) {
-  # Preserve time-window information first, then trade bar length for it. Once
-  # the windows no longer fit, return to a full ten-cell provider summary; that
-  # summary still fits at Windows Terminal's minimum practical width.
+function Get-DockedTuiResponsiveLayout($Results, $DrawFont, [int]$AvailableWidth) {
+  # Match the text TUI: 10/5 cells with both windows, 5 cells with 5h only,
+  # then 10/5/4-cell summaries. Each stage must fit its actual content.
   $candidates = @(
     [PSCustomObject]@{ Name = "full"; BarWidth = 10; ShowWindows = $true },
     [PSCustomObject]@{ Name = "metrics-half"; BarWidth = 5; ShowWindows = $true },
-    [PSCustomObject]@{ Name = "summary-full"; BarWidth = 10; ShowWindows = $false }
+    [PSCustomObject]@{ Name = "primary-half"; BarWidth = 5; ShowWindows = $true; PrimaryOnly = $true },
+    [PSCustomObject]@{ Name = "summary-full"; BarWidth = 10; ShowWindows = $false },
+    [PSCustomObject]@{ Name = "summary-half"; BarWidth = 5; ShowWindows = $false },
+    [PSCustomObject]@{ Name = "summary-min"; BarWidth = 4; ShowWindows = $false }
   )
-  $providerDividerWidth = if ($Codex -and $Claude) { Get-TuiTextWidth "  $([char]0x2503)  " $DrawFont } else { 0 }
+  $providerDividerWidth = [math]::Max(0, @($Results).Count - 1) * (Get-TuiTextWidth "  $([char]0x2503)  " $DrawFont)
   $requiredWidths = @()
   foreach ($candidate in $candidates) {
     $required = $providerDividerWidth
-    if ($Codex) {
-      $required += Get-TuiProviderDisplayWidth $Codex "Codex" $DrawFont $candidate.BarWidth $candidate.ShowWindows
-    }
-    if ($Claude) {
-      $required += Get-TuiProviderDisplayWidth $Claude "Claude" $DrawFont $candidate.BarWidth $candidate.ShowWindows
+    foreach ($result in $Results) {
+      $required += Get-TuiProviderDisplayWidth $result (Get-ProviderLabel $result.provider) $DrawFont $candidate.BarWidth $candidate.ShowWindows ([bool]$candidate.PrimaryOnly)
     }
     $requiredWidths += $required
   }
 
-  # The five-cell variants only save about 50 physical pixels for two
-  # providers. Pure fit-based selection therefore makes those stages nearly
-  # impossible to see while resizing. Give every density a useful interval,
-  # while never selecting a layout below the width it actually requires.
-  $fullThreshold = [int][math]::Ceiling($requiredWidths[0] * 1.08)
-  $metricsHalfThreshold = [math]::Max($requiredWidths[1], [int][math]::Ceiling($requiredWidths[0] * 0.98))
-  $script:dockTuiResponsiveThresholds = "$fullThreshold,$metricsHalfThreshold"
-  if ($AvailableWidth -ge $fullThreshold) { return $candidates[0] }
-  if ($AvailableWidth -ge $metricsHalfThreshold) { return $candidates[1] }
-  return $candidates[2]
+  $script:dockTuiResponsiveThresholds = $requiredWidths -join ","
+  for ($i = 0; $i -lt $candidates.Count; $i += 1) {
+    if ($AvailableWidth -ge $requiredWidths[$i]) { return $candidates[$i] }
+  }
+  return $candidates[-1]
 }
 
 function Draw-TuiProvider($Graphics, $Result, [string]$Name, [ref]$X, [int]$Y, $DrawFont, $Layout) {
@@ -810,7 +814,7 @@ function Draw-TuiProvider($Graphics, $Result, [string]$Name, [ref]$X, [int]$Y, $
   $filled = if ($null -ne $percent) { [int][math]::Round(($clamped / 100.0) * $barWidth) } else { 0 }
   if ($clamped -gt 0 -and $filled -eq 0) { $filled = 1 }
   $barGlyph = [string][char]0x275A
-  $values = Get-TuiProviderDisplayValues $Result $Name $barWidth ([bool]$Layout.ShowWindows)
+  $values = Get-TuiProviderDisplayValues $Result $Name $barWidth ([bool]$Layout.ShowWindows) ([bool]$Layout.PrimaryOnly)
 
   Draw-TuiSegment $Graphics $values.Prefix $textColor $X $Y $DrawFont
   $barStart = [int]$X.Value
@@ -834,7 +838,8 @@ function Draw-TuiProvider($Graphics, $Result, [string]$Name, [ref]$X, [int]$Y, $
 
 function Get-DockedTuiProviderRunning($Result, [string]$Name) {
   if ($script:dockTuiStatusline -and $script:dockSessionTrackingEnabled) {
-    return Test-DockProviderActiveForTarget $Name ([Int64]$script:dockTargetHandle)
+    $provider = if ($Result -and $Result.provider) { $Result.provider } else { $Name }
+    return Test-DockProviderActiveForTarget $provider ([Int64]$script:dockTargetHandle)
   }
   return [bool]($Result -and $Result.running)
 }
@@ -842,13 +847,11 @@ function Get-DockedTuiProviderRunning($Result, [string]$Name) {
 function Draw-DockedTuiStatusline($Graphics, [int]$Width, [int]$Height) {
   $snapshot = $script:latestSnapshot
   if (-not $snapshot -or -not $snapshot.results) { return }
-  $codex = Get-Provider $snapshot "codex"
-  $claude = Get-Provider $snapshot "claude"
   $xValue = Scale-HudValue 15
   $x = [ref]$xValue
   $rightPadding = Scale-HudValue 10
   $availableWidth = [math]::Max(1, $Width - $xValue - $rightPadding)
-  $layout = Get-DockedTuiResponsiveLayout $codex $claude $font $availableWidth
+  $layout = Get-DockedTuiResponsiveLayout $snapshot.results $font $availableWidth
   if ($script:dockTuiResponsiveLayoutName -ne $layout.Name) {
     $script:dockTuiResponsiveLayoutName = $layout.Name
     if (Get-Command Write-HudDockDebug -ErrorAction SilentlyContinue) {
@@ -858,11 +861,12 @@ function Draw-DockedTuiStatusline($Graphics, [int]$Width, [int]$Height) {
   $visibleTop = [math]::Max(0, [int]$script:dockJoinOverlap - (Scale-HudValue 2))
   $visibleHeight = [math]::Max(1, $Height - $visibleTop)
   $y = $visibleTop + [math]::Max(0, [int][math]::Floor(($visibleHeight - $font.Height) / 2) - 1)
-  if ($codex) { Draw-TuiProvider $Graphics $codex "Codex" $x $y $font $layout }
-  if ($codex -and $claude) {
-    Draw-TuiSegment $Graphics "  $([char]0x2503)  " ([System.Drawing.Color]::FromArgb(150, 150, 150)) $x $y $font
+  $index = 0
+  foreach ($result in $snapshot.results) {
+    if ($index -gt 0) { Draw-TuiSegment $Graphics "  $([char]0x2503)  " ([System.Drawing.Color]::FromArgb(150, 150, 150)) $x $y $font }
+    Draw-TuiProvider $Graphics $result (Get-ProviderLabel $result.provider) $x $y $font $layout
+    $index += 1
   }
-  if ($claude) { Draw-TuiProvider $Graphics $claude "Claude" $x $y $font $layout }
 }
 
 $script:dockTuiRenderKey = $null
@@ -870,8 +874,8 @@ $script:dockTuiRenderKey = $null
 function Get-DockedTuiRenderKey($Snapshot) {
   if (-not $Snapshot -or -not $Snapshot.results) { return "empty" }
   $parts = @()
-  foreach ($name in @("codex", "claude")) {
-    $result = Get-Provider $Snapshot $name
+  foreach ($result in $Snapshot.results) {
+    $name = $result.provider
     if (-not $result) { $parts += "$name`:missing"; continue }
     $primary = if ($result.primary) {
       "$(Get-WindowText $result.primary.windowMinutes):$(Get-ResetClock $result.primary)"
@@ -932,6 +936,7 @@ function Draw-DockedTuiOuterBorder($Graphics, [int]$Width, [int]$Height) {
 
 $codexRow = New-HudRow
 $claudeRow = New-HudRow
+$antigravityRow = New-HudRow
 $codexPrefixLabel = New-HudLabel
 $codexIconLabel = New-HudIconBox
 $codexDivider1 = New-HudDivider
@@ -959,6 +964,14 @@ foreach ($label in @($codexIconLabel, $claudeIconLabel)) {
 
 $codexHudControls = @($codexPrefixLabel, $codexIconLabel, $codexDivider1, $codexResetLabel, $codexDivider2, $codexWeekLabel, $codexExtraLabel)
 $claudeHudControls = @($claudePrefixLabel, $claudeIconLabel, $claudeDivider1, $claudeResetLabel, $claudeDivider2, $claudeWeekLabel, $claudeExtraLabel)
+
+$antigravityHudControls = @((New-HudLabel), (New-HudIconBox), (New-HudDivider), (New-HudLabel), (New-HudDivider), (New-HudLabel), (New-HudLabel))
+$script:hudProviderRows = @{
+  codex = @{ Row = $codexRow; Controls = $codexHudControls }
+  claude = @{ Row = $claudeRow; Controls = $claudeHudControls }
+  antigravity = @{ Row = $antigravityRow; Controls = $antigravityHudControls }
+}
+$script:hudVisibleProviders = @("codex", "claude")
 
 function Test-PointInBounds($Bounds, [System.Drawing.Point]$Point) {
   if (-not $Bounds) { return $false }
@@ -994,6 +1007,11 @@ foreach ($label in $claudeHudControls) {
   $label.ContextMenuStrip = $menu
   $claudeRow.Controls.Add($label) | Out-Null
 }
+foreach ($control in $antigravityHudControls) {
+  $control.ContextMenuStrip = $menu
+  $antigravityRow.Controls.Add($control) | Out-Null
+}
+$antigravityRow.ContextMenuStrip = $menu
 $codexRow.ContextMenuStrip = $menu
 $claudeRow.ContextMenuStrip = $menu
 $providerDivider.ContextMenuStrip = $menu
@@ -1020,6 +1038,7 @@ if ($script:dockTuiStatusline) {
 } else {
   $panel.Controls.Add($codexRow, 0, 0) | Out-Null
   $panel.Controls.Add($claudeRow, 0, 1) | Out-Null
+  $panel.Controls.Add($antigravityRow, 0, 2) | Out-Null
 }
 if ($script:dockTuiStatusline) {
   $form.Controls.Add($script:dockTuiPaintPanel)
@@ -1138,7 +1157,7 @@ function Save-HudPositionIfReady {
 }
 
 if ($canMove) {
-  $dragControls = @($form, $panel, $codexRow, $claudeRow) + $codexHudControls + $claudeHudControls
+  $dragControls = @($form, $panel, $codexRow, $claudeRow, $antigravityRow) + $codexHudControls + $claudeHudControls + $antigravityHudControls
   if ($hitForm) { $dragControls += $hitForm }
   foreach ($control in $dragControls) {
     $control.add_MouseDown($mouseDown)
@@ -1307,7 +1326,7 @@ $form.add_FormClosed({
   $menuAutoHideTimer.Dispose()
   Stop-FullscreenEventHooks
   Stop-SnapshotFetch
-  foreach ($box in @($codexIconLabel, $claudeIconLabel)) {
+  foreach ($box in @($codexIconLabel, $claudeIconLabel, $antigravityHudControls[1])) {
     if ($box.Image) {
       $box.Image.Dispose()
       $box.Image = $null

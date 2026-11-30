@@ -453,7 +453,7 @@ test("menu bar image renderer writes an SVG with provider icons", (t) => {
     assert.match(svg, /data:image\/png;base64/);
   } else {
     assert.doesNotMatch(svg, /<image\b/);
-    assert.match(svg, /fill="#315CFF"/);
+    assert.match(svg, /fill="#000000"/);
   }
   assert.match(svg, /fill="#D97706"/);
   assert.match(svg, /stroke="#FFFFFF"/);
@@ -626,7 +626,7 @@ test("Claude status cache reads the canonical global snapshot before newer pane 
     }
   })}\n`);
 
-  const result = spawnNode([CLI_PATH, "--provider", "claude", "--json"], {
+  const result = spawnNode([CLI_PATH, "--provider", "claude", "--json", "--active-provider", "claude"], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -1673,7 +1673,7 @@ test("Windows Claude statusline queues HUD attachment without blocking its heade
   assert.match(cliSource, /currentAttachmentAlive && \(/);
   assert.match(cliSource, /Number\(currentMarker\.hwnd\) === migrationTargetHwnd/);
 
-  const captureStart = cliSource.indexOf('if (args.command === "capture-claude")');
+  const captureStart = cliSource.indexOf('if (args.command === "capture-claude" || args.command === "capture-antigravity")');
   const captureEnd = cliSource.indexOf("const watchTty", captureStart);
   const captureSource = cliSource.slice(captureStart, captureEnd);
   assert.ok(
@@ -1768,12 +1768,6 @@ test("Windows dock debounces shell transitions and repaints only changed status"
   assert.match(mainSource, /tui-dock-host-\$DockWindowHandle\.json/);
   assert.match(mainSource, /AiBatteryTuiStatusline_\$DockWindowHandle/);
   assert.match(mainSource, /function Get-DockedTuiResponsiveLayout/);
-  assert.match(mainSource, /Name = "full"; BarWidth = 10; ShowWindows = \$true/);
-  assert.match(mainSource, /Name = "metrics-half"; BarWidth = 5; ShowWindows = \$true/);
-  assert.match(mainSource, /Name = "summary-full"; BarWidth = 10; ShowWindows = \$false/);
-  assert.doesNotMatch(mainSource, /Name = "summary-half"/);
-  assert.match(mainSource, /\$requiredWidths\[0\] \* 1\.08/);
-  assert.match(mainSource, /\$requiredWidths\[0\] \* 0\.98/);
   assert.match(mainSource, /dock responsive layout ->/);
   assert.match(mainSource, /Draw-DockedTuiStatusline \$event\.Graphics \$sender\.Width \$sender\.Height/);
   assert.match(dockSource, /\$script:dockTuiPaintPanel\.Invalidate\(\)/);
@@ -2467,7 +2461,7 @@ test("setup codex configures Codex built-in status_line and uninstall restores i
   assert.match(textSetup.stdout, /status_line: already configured/);
   const configuredToml = fs.readFileSync(configToml, "utf8");
   assert.equal(codexStatusLineMatches(configuredToml), true);
-  assert.doesNotMatch(configuredToml, /context-remaining/);
+  assert.match(configuredToml, /"branch-changes", "context-remaining"/);
   assert.equal(fs.readFileSync(resumeSession, "utf8"), resumeSessionText);
 
   const uninstall = spawnNode([CLI_PATH, "uninstall", "codex", "--json"], {
@@ -2683,7 +2677,7 @@ test("uninstall keeps the Codex recovery backup when a managed status key was ed
   assert.ok(recovery.codexStatusLineBackup);
 });
 
-test("Claude statusLine header places context left at the terminal right edge", () => {
+test("Claude statusLine header appends context inline after the directory", () => {
   const line = withEnv({
     AI_BATTERY_COLUMNS: "100",
     AI_BATTERY_HEADER_COLUMN_GUARD: "0",
@@ -2697,7 +2691,7 @@ test("Claude statusLine header places context left at the terminal right edge", 
     leftPadding: 1
   }));
 
-  assert.equal(visibleWidth(line), 99);
+  assert.equal(line, "Opus · ~/Projects · 83% context left");
   assert.equal(line.endsWith("83% context left"), true);
 });
 
@@ -2715,7 +2709,8 @@ test("Claude statusLine header keeps a small clipping guard by default", () => {
     leftPadding: 1
   }));
 
-  assert.equal(visibleWidth(line), 97);
+  assert.ok(visibleWidth(line) <= 97);
+  assert.doesNotMatch(line, / {2,}/);
   assert.equal(line.endsWith("83% context left"), true);
 });
 

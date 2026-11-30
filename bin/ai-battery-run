@@ -52,8 +52,8 @@ STATUS_OUTPUT_LIMIT = 64 * 1024
 
 def usage():
     print(
-        "Usage: ai-battery-run [--interval SECONDS] [--bar-width N] [--provider auto|all|codex|claude] [--layout auto|overlay|reserve] [--left-padding N] -- COMMAND [ARGS...]\n"
-        "       ai-battery-run [--interval SECONDS] [--bar-width N] [--provider auto|all|codex|claude] [--layout auto|overlay|reserve] [--left-padding N] COMMAND [ARGS...]\n\n"
+        "Usage: ai-battery-run [--interval SECONDS] [--bar-width N] [--provider auto|all|codex|claude|antigravity] [--layout auto|overlay|reserve] [--left-padding N] -- COMMAND [ARGS...]\n"
+        "       ai-battery-run [--interval SECONDS] [--bar-width N] [--provider auto|all|codex|claude|antigravity] [--layout auto|overlay|reserve] [--left-padding N] COMMAND [ARGS...]\n\n"
         "Runs COMMAND in a PTY and keeps AI Battery on\n"
         "the terminal's bottom row. Example:\n"
         "  ai-battery-run codex\n"
@@ -89,8 +89,8 @@ def parse_args(argv):
             if i >= len(argv):
                 raise SystemExit("--provider requires a value")
             provider = argv[i]
-            if provider not in ("auto", "all", "codex", "claude"):
-                raise SystemExit("--provider must be one of: auto, all, codex, claude")
+            if provider not in ("auto", "all", "codex", "claude", "antigravity"):
+                raise SystemExit("--provider must be one of: auto, all, codex, claude, antigravity")
         elif arg == "--layout":
             i += 1
             if i >= len(argv):
@@ -130,6 +130,8 @@ def infer_provider(command):
         return "codex"
     if any("claude" in name for name in names) or "@anthropic-ai/claude-code" in joined:
         return "claude"
+    if any(name in ("agy", "agy.exe", "agy.cmd") for name in names):
+        return "antigravity"
     return "all"
 
 
@@ -268,7 +270,7 @@ class StatusLine:
                 "--left-padding",
                 str(self.left_padding),
             ]
-            if self.active_provider in ("codex", "claude"):
+            if self.active_provider in ("codex", "claude", "antigravity"):
                 battery_command.extend(["--active-provider", self.active_provider])
             if self.provider != "all":
                 battery_command.extend(["--provider", self.provider])
@@ -389,7 +391,7 @@ def main():
         )
         raise SystemExit(2)
 
-    active_provider = command_provider if command_provider in ("codex", "claude") else None
+    active_provider = command_provider if command_provider in ("codex", "claude", "antigravity") else None
     status = StatusLine(interval, bar_width, provider, left_padding, active_provider)
     cols, rows = term_size()
     child_rows = child_rows_for(layout, rows)

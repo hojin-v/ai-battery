@@ -189,6 +189,8 @@ test("setup persists a PATH entry that was present only in the current POSIX she
   assert.equal(installed.status, 0, installed.stderr);
   const wrapper = JSON.parse(installed.stdout).codex;
   assert.equal(wrapper.path.persisted, true);
+  // Ignore the system-wide interactive bash welcome message in fresh test homes.
+  f.write(path.join(f.home, ".hushlogin"), "");
   const fresh = spawnSync("bash", ["--noprofile", "-ic", "command -v codex"], { env: { ...f.env, PATH: freshPath }, encoding: "utf8" });
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(fresh.stdout.trim(), wrapper.wrapperPath);
@@ -359,7 +361,7 @@ test("reset rejects invalid or misplaced targets without side effects", (t) => {
   }
   const help = f.run(["reset", "--help"]);
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|hud\|tmux\|all\]/);
+  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|antigravity\|hud\|tmux\|all\]/);
 });
 
 test("reset accepts direct integration targets and preserves shared caches", (t) => {

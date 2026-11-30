@@ -169,6 +169,7 @@ function Format-Parts($Result, [string]$Name) {
   $divider = [string][char]0x2502
   if ($Result.primary) {
     $resetWindow = Get-WindowText $Result.primary.windowMinutes
+    if ($Result.provider -eq "antigravity" -and -not $Result.primary.windowMinutes) { $resetWindow = $Result.primary.id }
     $resetValue = "$resetWindow $(Get-ResetClock $Result.primary)".PadRight(8)
     $resetText = $resetValue
   }
@@ -230,6 +231,8 @@ function Merge-HudSnapshot($Snapshot, $CachedSnapshot) {
     if ($usable) {
       $current | Add-Member -NotePropertyName "hudCachedAt" -NotePropertyValue $nowUtc.ToString("o") -Force
     }
+    # agy readings already come from a local cache; expired buckets must stay unknown.
+    if ($current.provider -eq "antigravity") { continue }
 
     $cached = $null
     if ($CachedSnapshot) { $cached = Get-Provider $CachedSnapshot $current.provider }
@@ -265,6 +268,13 @@ function Merge-HudSnapshot($Snapshot, $CachedSnapshot) {
 function ConvertTo-HudTexts($Snapshot) {
   $codex = Get-Provider $Snapshot "codex"
   $claude = Get-Provider $Snapshot "claude"
+  $antigravity = Get-Provider $Snapshot "antigravity"
+  $rows = @()
+  foreach ($result in $Snapshot.results) {
+    if (-not $result) { continue }
+    $name = Get-ProviderLabel $result.provider
+    $rows += @{ Provider = $result.provider; Name = $name; Result = $result; Parts = (Format-Parts $result $name) }
+  }
   $codexVisible = $null -ne $codex
   $claudeVisible = $null -ne $claude
   return @{
@@ -274,6 +284,19 @@ function ConvertTo-HudTexts($Snapshot) {
     ClaudeResult = $claude
     CodexVisible = $codexVisible
     ClaudeVisible = $claudeVisible
+    Antigravity = $(if ($antigravity) { Format-Parts $antigravity "Gemini" } else { $null })
+    AntigravityResult = $antigravity
+    AntigravityVisible = $null -ne $antigravity
+    Rows = $rows
+  }
+}
+
+function Get-ProviderLabel([string]$Provider) {
+  switch ($Provider) {
+    "codex" { return "Codex" }
+    "claude" { return "Claude" }
+    "antigravity" { return "Gemini" }
+    default { return $Provider }
   }
 }
 

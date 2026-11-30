@@ -1,3 +1,8 @@
+function Enable-HudDoubleBuffering($Control) {
+  $property = [System.Windows.Forms.Control].GetProperty("DoubleBuffered", [System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic)
+  $property.SetValue($Control, $true, $null)
+}
+
 function Get-HudDpi {
   try {
     if ($DockWindowHandle -ne 0) {
@@ -96,7 +101,7 @@ function Limit-Text([string]$Text, [int]$MaxLength) {
 
 function Select-TrayPercent($Texts) {
   $items = @()
-  foreach ($result in @($Texts.CodexResult, $Texts.ClaudeResult)) {
+  foreach ($result in @($Texts.CodexResult, $Texts.ClaudeResult, $Texts.AntigravityResult)) {
     if ($result -and $result.ok -and $null -ne $result.percentRemaining) {
       $items += [PSCustomObject]@{
         Percent = [int]$result.percentRemaining

@@ -1,13 +1,14 @@
 {
   "name": "ai-battery",
   "version": "0.1.29",
-  "description": "Tiny terminal battery meter for local Codex and Claude Code usage.",
+  "description": "Tiny terminal battery meter for local Codex, Claude Code and Gemini CLI usage.",
   "type": "module",
   "keywords": [
     "ai",
     "battery",
     "codex",
     "claude",
+    "antigravity",
     "statusline",
     "tui",
     "usage"
@@ -43,6 +44,7 @@
     "vendor/rowpty/RowPty.cs",
     "docs/*.svg",
     "docs/RELEASING.md",
+    "docs/REFERENCE.md",
     "docs/SETUP-REGRESSION.md",
     "README.md"
   ],
