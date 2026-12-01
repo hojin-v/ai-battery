@@ -388,4 +388,4 @@ Claude usage display becomes available after installing the Claude Code statusLi
 
 ## Windows Terminal shared bar
 
-On native Windows, setup registers **AI Battery: Attach shared status bar** in the command palette (Ctrl+Shift+P). It adds a thin native pane below the entire existing split tree. Each AI pane keeps its first row; the shared pane shows usage across the full width. Closing the bar restores individual usage rows. Run `ai-battery wt` for a new tab with a bar, or `ai-battery wt --attach` for the existing-split instructions. Remove the integration with `ai-battery reset wt`. WSL pane coordination uses tmux.
+After `ai-battery setup`, two or more AI panes in the same Windows Terminal tab automatically share a bottom usage row. Each pane keeps its first row. Closing a split or exiting an AI restores individual usage rows; idle AI sessions remain active. Manual attachment is also available from Ctrl+Shift+P → **AI Battery: Attach shared status bar**. WSL pane coordination uses tmux.

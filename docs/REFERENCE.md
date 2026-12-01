@@ -89,8 +89,10 @@ macOS는 시스템 메뉴바에 로고·배터리·퍼센트를 표시하고, �
 
 ## Windows Terminal 통합 바
 
-`ai-battery setup`은 Windows에서 숨김 프로필과 명령 팔레트 동작을 등록합니다. 기존 분할에서 Ctrl+Shift+P → **AI Battery: Attach shared status bar**를 선택하면 분할 트리 전체 아래에 얇은 기본 pane이 추가됩니다. 새 탭은 `ai-battery wt`로 열 수 있습니다. `ai-battery wt --attach`는 기존 분할에 사용할 동작을 안내합니다.
+`ai-battery setup` 후 같은 Windows Terminal 탭의 두 pane 이상에서 Codex·Claude·Gemini를 실행하면 통합 바가 자동으로 붙습니다. 한 pane만 AI를 실행하면 개별 두 행을 유지합니다. 각 네이티브 AI pane에는 첫 행이 남고 전체 너비 하단에 사용량을 함께 표시합니다. WSL pane의 행 통합은 tmux를 사용합니다.
 
-각 네이티브 Windows Codex·Claude·Gemini pane에는 첫 행을 유지하고, 실제 통합 바가 같은 탭에서 실행 중일 때만 중복 사용량 행을 접습니다. 바 종료·응답 중단 시 개별 행을 복구합니다. 분할을 접어 작업 pane 하나만 남기면 바도 종료됩니다. Terminal의 기본 pane 최소 높이 때문에 사용량 한 행 아래에 빈 한 행이 남습니다. WSL pane의 행 통합은 tmux를 사용합니다.
+분할을 닫아 작업 pane이 하나만 남거나, shell pane을 유지한 채 AI를 종료해 실행 중인 AI가 하나 이하로 줄면 바가 자동 종료됩니다. 남은 CLI는 다음 갱신에 개별 표시로 복귀합니다. CLI가 유휴 상태여도 실행 중이면 유지합니다. 바에서 q/Ctrl+C로 직접 닫은 경우 같은 AI 세션 구성에서는 자동으로 다시 띄우지 않습니다.
 
-Windows Terminal 설정 파일의 내용과 단축키를 바꾸지 않고 JSON fragment를 등록합니다. 기본 프로필의 글꼴과 색상을 따르며, 설정 파일의 수정 시각만 갱신해 Terminal이 다시 읽도록 합니다. 이전 shared-bar 작업본의 fragment는 백업 후 이관하고, 이후 사용자가 편집한 fragment는 setup/reset이 보존합니다. `ai-battery reset wt`로 등록을 해제합니다. ai-battery는 다른 pane의 입력이나 PTY 분할을 관리하지 않습니다.
+자동 트리거는 사용하지 않는 F24~F21 키 하나를 Terminal 설정에 연결하고, 포그라운드 창·현재 탭·분할 수·수정키 상태를 재확인한 뒤 호출합니다. setup은 JSONC 주석·다른 설정을 보존하고 복구 기록을 저장합니다. reset은 추가한 키만 제거하며 사용자가 편집한 항목은 보존합니다. 모든 후보 키가 사용 중이면 기존 키를 덮어쓰지 않고 자동 설정 미적용을 안내합니다.
+
+수동 표시도 가능합니다: Ctrl+Shift+P → **AI Battery: Attach shared status bar**. `ai-battery wt`는 바가 있는 새 탭, `wt --attach`는 수동 부착 방법 안내입니다. `AI_BATTERY_WT_AUTO_ATTACH=0`은 자동 생성만 해제하고, `AI_BATTERY_WT_BAR=0`은 pane 통합을 해제합니다. `ai-battery reset wt`로 등록을 복원합니다. Terminal 최소 pane 높이에 따라 사용량 한 행 아래에 빈 한 행이 남습니다.

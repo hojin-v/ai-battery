@@ -6,6 +6,11 @@ import EventEmitter from "node:events";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import {
+  claimAutoAttachTrigger,
+  listActiveAiSessions,
+  markSharedBarDismissed,
+  registerAiSession,
+  unregisterAiSession,
   claimSharedBar,
   heartbeatSharedBar,
   isSharedBarActive,
@@ -20,6 +25,9 @@ import {
   buildWtFragment,
   diagnoseWtFragment,
   installWtFragment,
+  ensureWtTriggerKeybinding,
+  readWtTriggerKeybinding,
+  removeWtTriggerKeybinding,
   readDefaultProfileAppearance,
   removeWtFragment,
   wtFragmentPath
@@ -123,8 +131,9 @@ test("WT JSON Fragment registers hidden bar profile, root-split multipleActions,
     });
     assert.equal(installed.ok, true);
     assert.equal(installed.fragmentPath, wtFragmentPath(env));
-    // Never modifies the user's settings.json.
-    assert.equal(fs.readFileSync(wtSettings, "utf8"), originalSettingsBytes);
+    assert.equal(installed.autoTriggerKey, "f24");
+    assert.equal(readWtTriggerKeybinding(env)?.vk, 0x87);
+    assert.match(fs.readFileSync(wtSettings, "utf8"), /User comment in WT settings/);
 
     const parsed = JSON.parse(fs.readFileSync(installed.fragmentPath, "utf8"));
     assert.equal(parsed.profiles.length, 1);
@@ -320,14 +329,17 @@ test("simultaneous native bar launches select one lease owner", async () => {
     const moduleUrl = new URL("../lib/core/shared-bar.js", import.meta.url).href;
     const code = `import {claimSharedBar} from ${JSON.stringify(moduleUrl)};
       console.log(JSON.stringify(claimSharedBar({root:${JSON.stringify(root)},context:{window:77,tab:'one'},isAlive:()=>true})));`;
-    const results = await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ["--input-type=module", "-e", code], { windowsHide: true });
       let text = "";
+      let errors = "";
+      child.stderr.on("data", data => { errors += data; });
       child.stdout.on("data", data => { text += data; });
       child.on("error", reject);
-      child.on("exit", status => { try { assert.equal(status, 0); resolve(JSON.parse(text)); } catch (error) { reject(error); } });
+      child.on("close", status => { try { assert.equal(status, 0, errors); resolve(JSON.parse(text)); } catch (error) { reject(error); } });
     })));
-    assert.equal(results.filter(value => value.claimed).length, 1);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    assert.equal(results.filter(result => result.value.claimed).length, 1);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -344,5 +356,140 @@ test("the previous worktree fragment is backed up before migration", () => {
     assert.equal(fs.readFileSync(installed.backupPath, "utf8"), original);
     assert.equal(removeWtFragment({ env }).removed, true);
     assert.equal(fs.existsSync(installed.backupPath), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("auto-attach triggers once when 2+ distinct AI panes share a tab and respects dismissal and cooldown", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-auto-attach-"));
+  try {
+    const alive = new Set([7001, 7002, 7003]);
+    const isAlive = pid => alive.has(pid);
+    const pane1 = { window: 3001, tab: "tab-A", console: 111, ownerPid: 7001, startedAt: "s1" };
+    const pane2 = { window: 3001, tab: "tab-A", console: 222, ownerPid: 7002, startedAt: "s2" };
+    const pane3 = { window: 3001, tab: "tab-A", console: 333, ownerPid: 7003, startedAt: "s3" };
+
+    registerAiSession({ root, context: pane1, provider: "claude", now: 1000, persistentOwner: true });
+    let sessions = listActiveAiSessions({ root, context: pane1, now: 1100, isAlive });
+    assert.equal(sessions.length, 1);
+    assert.equal(claimAutoAttachTrigger({ root, context: pane1, activeSessions: sessions, now: 1100, isAlive }).shouldTrigger, false);
+
+    // 2nd AI pane joins the same tab -> triggers once.
+    registerAiSession({ root, context: pane2, provider: "antigravity", now: 1200, persistentOwner: true });
+    sessions = listActiveAiSessions({ root, context: pane2, now: 1200, isAlive });
+    assert.equal(sessions.length, 2);
+    const first = claimAutoAttachTrigger({ root, context: pane2, activeSessions: sessions, now: 1200, isAlive });
+    assert.equal(first.shouldTrigger, true);
+
+    // Cooldown suppresses concurrent/duplicate trigger.
+    const dup = claimAutoAttachTrigger({ root, context: pane1, activeSessions: sessions, now: 1500, isAlive });
+    assert.equal(dup.shouldTrigger, false);
+    assert.equal(dup.reason, "cooldown");
+
+    // Manual dismissal suppresses re-trigger for the same set of panes.
+    markSharedBarDismissed({ root, context: pane1, sessions, now: 6000 });
+    const afterDismiss = claimAutoAttachTrigger({ root, context: pane1, activeSessions: sessions, now: 7000, isAlive });
+    assert.equal(afterDismiss.shouldTrigger, false);
+    assert.equal(afterDismiss.reason, "dismissed");
+
+    // Opening a 3rd AI pane clears dismissal and allows auto-attach again.
+    registerAiSession({ root, context: pane3, provider: "codex", now: 7500, persistentOwner: true });
+    const threeSessions = listActiveAiSessions({ root, context: pane3, now: 7500, isAlive });
+    assert.equal(threeSessions.length, 3);
+    assert.equal(claimAutoAttachTrigger({ root, context: pane3, activeSessions: threeSessions, now: 7500, isAlive }).shouldTrigger, true);
+
+    // Unregistering cleans up cleanly.
+    assert.equal(unregisterAiSession({ root, context: pane2 }), true);
+    assert.equal(listActiveAiSessions({ root, context: pane1, now: 8000, isAlive }).length, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+
+test("AI exit closes the bar while its shell pane stays open, even on another selected tab", () => {
+  const closed = evaluateSplitLifecycle({ myTab: "a", selectedTab: "b", paneCount: 8,
+    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
+  assert.equal(closed.shouldExit, true);
+  assert.equal(closed.reason, "ai-sessions-ended");
+  const unresolved = evaluateSplitLifecycle({ myTab: "a", selectedTab: "", paneCount: 1, hadMultipleWorkPanes: true });
+  assert.equal(unresolved.shouldExit, false);
+});
+
+test("automatic trigger preserves JSONC, skips busy keys and removes only its own binding after user edits", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-trigger-"));
+  try {
+    const file = path.join(root, "settings.json");
+    const original = '{\r\n  // profile comment\r\n  "profiles": {"defaults": {"font": {"face": "test ,} font"}}},\r\n  "actions": [{"keys":["f24"],"command":"User.action"}],\r\n  "keybindings": [ /* user shortcut */ {"id":"User.keep","keys":"ctrl+1"}, ],\r\n}';
+    fs.writeFileSync(file, original);
+    const first = ensureWtTriggerKeybinding(file);
+    assert.equal(first.ok, true);
+    assert.equal(first.key, "f23");
+    const installed = fs.readFileSync(file, "utf8");
+    assert.match(installed, /profile comment/);
+    assert.match(installed, /test ,} font/);
+    assert.match(installed, /user shortcut/);
+    assert.equal(ensureWtTriggerKeybinding(file).changed, false);
+    // A profile save after setup must survive uninstall.
+    fs.writeFileSync(file, installed.replace('test ,} font', 'new font'));
+    assert.equal(removeWtTriggerKeybinding(file).removed, true);
+    const removed = fs.readFileSync(file, "utf8");
+    assert.match(removed, /new font/);
+    assert.match(removed, /User.keep/);
+    assert.match(removed, /user shortcut/);
+    assert.doesNotMatch(removed, /AiBattery.AttachBar/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("automatic trigger keeps user shortcuts and respects changes to its own binding", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-trigger-edits-"));
+  try {
+    const busy = path.join(root, "busy.json");
+    const original = JSON.stringify({keybindings:[21,22,23,24].map(n=>({id:'User.'+n,keys:'f'+n}))});
+    fs.writeFileSync(busy, original);
+    assert.equal(ensureWtTriggerKeybinding(busy).ok, false);
+    assert.equal(fs.readFileSync(busy, "utf8"), original);
+    const custom = path.join(root, "custom.json");
+    fs.writeFileSync(custom, JSON.stringify({keybindings:[{id:WT_ATTACH_ACTION_ID,keys:'ctrl+shift+b'}]}));
+    assert.equal(ensureWtTriggerKeybinding(custom).ok, false);
+    assert.equal(removeWtTriggerKeybinding(custom).removed, false);
+    const owned = path.join(root, "owned.json");
+    fs.writeFileSync(owned, '{}');
+    assert.equal(ensureWtTriggerKeybinding(owned).ok, true);
+    const edited = fs.readFileSync(owned, "utf8").replace('f24','ctrl+shift+b');
+    fs.writeFileSync(owned, edited);
+    assert.equal(ensureWtTriggerKeybinding(owned).ok, false);
+    assert.equal(removeWtTriggerKeybinding(owned).retained, true);
+    assert.equal(fs.readFileSync(owned, "utf8"), edited);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("AI presence counts distinct consoles, remains during CLI idle, and ends when the owner exits", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-sessions-"));
+  try {
+    const a = {window:50,tab:'a',console:100,ownerPid:1};
+    const b = {window:50,tab:'a',console:101,ownerPid:2};
+    registerAiSession({root,context:a,provider:'antigravity',persistentOwner:true,now:1000});
+    registerAiSession({root,context:a,provider:'antigravity',persistentOwner:true,now:2000});
+    registerAiSession({root,context:b,provider:'antigravity',persistentOwner:true,now:2000});
+    assert.equal(listActiveAiSessions({root,context:a,now:999999,isAlive:()=>true}).length,2);
+    assert.equal(listActiveAiSessions({root,context:{...a,tab:'b'},now:999999,isAlive:()=>true}).length,0);
+    assert.equal(listActiveAiSessions({root,context:a,now:999999,isAlive:pid=>pid===1}).length,1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("reset preserves a pre-existing user binding and disables its automatic trigger", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-trigger-reset-"));
+  try {
+    const env = { LOCALAPPDATA: root };
+    const settings = path.join(root, "Microsoft", "Windows Terminal", "settings.json");
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    const original = JSON.stringify({ keybindings: [{ id: WT_ATTACH_ACTION_ID, keys: "f24" }] });
+    fs.writeFileSync(settings, original);
+    assert.equal(installWtFragment({ env, cliPath: "battery.js" }).autoAttach, true);
+    assert.equal(diagnoseWtFragment({ env }).autoAttach, true);
+    removeWtFragment({ env });
+    assert.equal(fs.readFileSync(settings, "utf8"), original);
+    assert.equal(diagnoseWtFragment({ env }).autoAttach, false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

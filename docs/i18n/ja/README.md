@@ -350,4 +350,4 @@ Claude の使用量表示は、Claude Code statusLine hook をインストール
 
 ## Windows Terminal の共有バー
 
-Windows 版の setup は、コマンドパレット（Ctrl+Shift+P）に **AI Battery: Attach shared status bar** を登録します。既存の分割全体の下に細い標準ペインを追加し、各 AI ペインには先頭行、下部には全幅の使用量を表示します。バーを閉じると各ペインの使用量行が戻ります。`ai-battery wt` で新しいタブを開き、`ai-battery wt --attach` で既存の分割への追加方法を確認できます。解除は `ai-battery reset wt`。WSL の行統合には tmux を使用します。
+`ai-battery setup` 後、同じ Windows Terminal タブの複数ペインで AI を実行すると共有バーが自動表示されます。各ペインには先頭行が残ります。分割または AI を終了すると個別表示に戻ります。待機中の AI は維持されます。Ctrl+Shift+P → **AI Battery: Attach shared status bar** による手動表示も可能です。WSL には tmux を使用します。

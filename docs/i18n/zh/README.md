@@ -350,4 +350,4 @@ Claude 使用量显示从安装 Claude Code statusLine hook 后开始可用。
 
 ## Windows Terminal 共享栏
 
-Windows 下的 setup 会在命令面板（Ctrl+Shift+P）注册 **AI Battery: Attach shared status bar**。它在现有分屏整体下方添加一个窄的原生窗格；每个 AI 窗格保留首行，底部统一显示全宽使用量。关闭共享栏后恢复各窗格的使用量行。使用 `ai-battery wt` 打开带共享栏的新标签页，或用 `ai-battery wt --attach` 查看现有分屏的操作说明。`ai-battery reset wt` 移除集成。WSL 窗格通过 tmux 合并显示。
+执行 `ai-battery setup` 后，同一 Windows Terminal 标签页中两个以上窗格运行 AI 时，会自动显示底部共享栏。各窗格保留首行。关闭分屏或退出 AI 后恢复独立显示；空闲中的 AI 仍保持有效。也可通过 Ctrl+Shift+P → **AI Battery: Attach shared status bar** 手动显示。WSL 使用 tmux。

@@ -350,4 +350,4 @@ La visualización de uso de Claude está disponible después de instalar el hook
 
 ## Barra compartida en Windows Terminal
 
-En Windows nativo, setup registra **AI Battery: Attach shared status bar** en la paleta de comandos (Ctrl+Shift+P). Añade un panel nativo estrecho debajo de toda la división existente. Cada panel de IA conserva su primera línea; el panel inferior muestra el uso a todo lo ancho. Al cerrar la barra, vuelven las líneas de uso individuales. Abre una pestaña con `ai-battery wt` o consulta las instrucciones para divisiones existentes con `ai-battery wt --attach`. Elimina la integración con `ai-battery reset wt`. Para WSL se utiliza tmux.
+Tras `ai-battery setup`, dos o más paneles de IA en la misma pestaña de Windows Terminal comparten automáticamente una barra inferior. Cada panel conserva su primera línea. Al cerrar una división o salir de una IA, vuelve el uso individual; las sesiones inactivas pero abiertas se conservan. También se puede añadir manualmente con Ctrl+Shift+P → **AI Battery: Attach shared status bar**. Para WSL se utiliza tmux.

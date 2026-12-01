@@ -4,10 +4,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Automation;
 using Microsoft.Win32.SafeHandles;
 
-// Read-only console/window discovery. Never sends input or changes a terminal's layout.
+// Windows Terminal pane discovery + targeted bare-VK attach trigger.
+// Never pops up UI, never touches clipboard, never modifies WT layout directly.
 internal static class PaneContext
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -49,6 +51,42 @@ internal static class PaneContext
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint Type;
+        public InputUnion Union;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeybdInput Keybd;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int Dx, Dy;
+        public uint MouseData, Flags, Time;
+        public IntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeybdInput
+    {
+        public ushort Vk, Scan;
+        public uint Flags, Time;
+        public IntPtr ExtraInfo;
+    }
+
+    private struct Candidate
+    {
+        public uint Pid;
+        public bool Persistent;
+    }
+
     [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int id);
     [DllImport("kernel32.dll")] private static extern bool FreeConsole();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AttachConsole(uint pid);
@@ -65,6 +103,9 @@ internal static class PaneContext
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -125,9 +166,50 @@ internal static class PaneContext
                     return rid;
             }
             if (count == 1 && firstTab.Length > 0) return firstTab;
-            if (attempt == 0) System.Threading.Thread.Sleep(30);
+            if (attempt == 0) Thread.Sleep(30);
         }
         return "";
+    }
+
+    private static bool AnyModifierHeld()
+    {
+        int[] modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C }; // Shift, Ctrl, Alt, LWin, RWin
+        foreach (var vk in modifiers)
+        {
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
+        }
+        return false;
+    }
+
+    private static string TriggerAttach(long windowHandle, string expectedTab, ushort vk)
+    {
+        var target = new IntPtr(windowHandle);
+        if (target == IntPtr.Zero || !IsWindowVisible(target)) return "{\"triggered\":false,\"reason\":\"not-visible\"}";
+        if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"not-foreground\"}";
+        if (!string.IsNullOrEmpty(expectedTab))
+        {
+            var selected = SelectedTab(target);
+            if (selected != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-mismatch\"}";
+        }
+        // Never auto-attach on a single unsplit pane.
+        if (ActiveTabPaneCount(target) < 2) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        // Wait briefly if user is holding Ctrl/Alt/Shift/Win so bare F24 never interferes.
+        for (int i = 0; i < 12 && AnyModifierHeld(); i++) Thread.Sleep(25);
+        if (AnyModifierHeld()) return "{\"triggered\":false,\"reason\":\"modifier-held\"}";
+        if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"focus-changed\"}";
+
+        if (SelectedTab(target) != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-changed\"}";
+        if (ActiveTabPaneCount(target) < 2) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        const uint INPUT_KEYBOARD = 1;
+        const uint KEYEVENTF_KEYUP = 0x0002;
+        var inputs = new Input[2];
+        inputs[0].Type = INPUT_KEYBOARD;
+        inputs[0].Union.Keybd.Vk = vk;
+        inputs[1].Type = INPUT_KEYBOARD;
+        inputs[1].Union.Keybd.Vk = vk;
+        inputs[1].Union.Keybd.Flags = KEYEVENTF_KEYUP;
+        var sent = SendInput(2, inputs, Marshal.SizeOf(typeof(Input)));
+        return sent == 2 ? "{\"triggered\":true}" : "{\"triggered\":false,\"reason\":\"sendinput-failed\"}";
     }
 
     private static Dictionary<uint, ProcessEntry> SnapshotProcesses()
@@ -146,17 +228,18 @@ internal static class PaneContext
         return parents;
     }
 
-    private static List<uint> CandidateChain(uint start, string provider)
+    private static List<Candidate> CandidateChain(uint start, string provider)
     {
-        var ordered = new List<uint>();
+        var ordered = new List<Candidate>();
         if (provider == "direct")
         {
-            ordered.Add(start);
+            ordered.Add(new Candidate { Pid = start, Persistent = true });
             return ordered;
         }
         var parents = SnapshotProcesses();
         var ancestors = new List<uint>();
         uint namedMatch = 0;
+        uint nodeAncestor = 0;
         uint current = start;
         for (int depth = 0; depth < 24; depth++)
         {
@@ -171,16 +254,19 @@ internal static class PaneContext
             {
                 namedMatch = current;
             }
+            if (provider == "claude" && depth > 0 && name == "node")
+            {
+                nodeAncestor = current;
+            }
             if (name == "windowsterminal" || entry.ParentId == current || entry.ParentId == 0) break;
             current = entry.ParentId;
         }
-        // Prefer the explicit provider process when found, then fall back to the
-        // nearest ancestor attached to a Windows Terminal ConPTY (handles npm/node shims
-        // and hooks spawned with CREATE_NO_WINDOW).
-        if (namedMatch != 0) ordered.Add(namedMatch);
+        if (namedMatch != 0) ordered.Add(new Candidate { Pid = namedMatch, Persistent = true });
+        if (nodeAncestor != 0 && nodeAncestor != namedMatch) ordered.Add(new Candidate { Pid = nodeAncestor, Persistent = true });
         foreach (var pid in ancestors)
         {
-            if (pid != namedMatch) ordered.Add(pid);
+            if (pid != namedMatch && pid != nodeAncestor)
+                ordered.Add(new Candidate { Pid = pid, Persistent = false });
         }
         return ordered;
     }
@@ -216,31 +302,46 @@ internal static class PaneContext
         string result = "{}";
         try
         {
-            uint pid;
-            if (args.Length == 0 || !uint.TryParse(args[0], out pid)) return 2;
-            var provider = args.Length > 1 ? args[1] : "direct";
-            var includeTab = args.Length > 2 && args[2] == "tab";
-            var candidates = CandidateChain(pid, provider);
-            foreach (var owner in candidates)
+            if (args.Length >= 4 && args[0] == "--trigger-attach")
             {
-                IntPtr console;
-                IntPtr window;
-                if (!TryResolveTerminalConsole(owner, out console, out window)) continue;
-                var process = Process.GetProcessById((int)owner);
-                var started = process.StartTime.ToUniversalTime().Ticks.ToString();
-                var tab = includeTab ? SelectedTab(window) : "";
-                var paneCount = includeTab ? ActiveTabPaneCount(window) : 0;
-                var columns = ConsoleViewportColumns();
-                Rect clientRect;
-                int clientHeight = GetClientRect(window, out clientRect) ? Math.Max(0, clientRect.Bottom - clientRect.Top) : 0;
-                result = "{\"ownerPid\":" + owner + ",\"startedAt\":\"" + started +
-                    "\",\"window\":" + window.ToInt64() + ",\"console\":" + console.ToInt64() +
-                    ",\"columns\":" + columns +
-                    ",\"clientHeight\":" + clientHeight +
-                    ",\"paneCount\":" + paneCount +
-                    ",\"visible\":" + (IsWindowVisible(console) ? "true" : "false") +
-                    ",\"tab\":\"" + tab + "\"}";
-                break;
+                long hwnd;
+                ushort vk;
+                if (long.TryParse(args[1], out hwnd) && ushort.TryParse(args[3], out vk) && vk >= 0x84 && vk <= 0x87)
+                {
+                    result = TriggerAttach(hwnd, args[2], vk);
+                }
+            }
+            else
+            {
+                uint pid;
+                if (args.Length == 0 || !uint.TryParse(args[0], out pid)) return 2;
+                var provider = args.Length > 1 ? args[1] : "direct";
+                var includeTab = args.Length > 2 && args[2] == "tab";
+                var candidates = CandidateChain(pid, provider);
+                foreach (var candidate in candidates)
+                {
+                    IntPtr console;
+                    IntPtr window;
+                    if (!TryResolveTerminalConsole(candidate.Pid, out console, out window)) continue;
+                    var process = Process.GetProcessById((int)candidate.Pid);
+                    var started = process.StartTime.ToUniversalTime().Ticks.ToString();
+                    var tab = includeTab ? SelectedTab(window) : "";
+                    var paneCount = includeTab ? ActiveTabPaneCount(window) : 0;
+                    var columns = ConsoleViewportColumns();
+                    Rect clientRect;
+                    int clientHeight = GetClientRect(window, out clientRect) ? Math.Max(0, clientRect.Bottom - clientRect.Top) : 0;
+                    result = "{\"ownerPid\":" + candidate.Pid +
+                        ",\"persistentOwner\":" + (candidate.Persistent ? "true" : "false") +
+                        ",\"startedAt\":\"" + started +
+                        "\",\"window\":" + window.ToInt64() + ",\"console\":" + console.ToInt64() +
+                        ",\"columns\":" + columns +
+                        ",\"clientHeight\":" + clientHeight +
+                        ",\"paneCount\":" + paneCount +
+                        ",\"foreground\":" + (GetForegroundWindow() == window ? "true" : "false") +
+                        ",\"visible\":" + (IsWindowVisible(console) ? "true" : "false") +
+                        ",\"tab\":\"" + tab + "\"}";
+                    break;
+                }
             }
         }
         catch { result = "{}"; }

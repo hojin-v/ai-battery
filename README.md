@@ -63,7 +63,9 @@ Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다
 
 Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모두 자체 statusline에 첫 행과 사용량 행을 표시합니다. `setup gemini`는 렌더링 모드를 유지하며 터미널 연동 HUD를 추가하지 않습니다. [agy 렌더링 모드](https://antigravity.google/docs/settings?tab=cli)
 
-Windows Terminal에서는 **각 AI pane의 첫 행 + 전체 너비 하단의 공통 사용량 행**을 사용할 수 있습니다. `setup`이 등록한 명령 팔레트(Ctrl+Shift+P)의 **AI Battery: Attach shared status bar**를 선택하세요. 기존 분할 전체 아래에 얇은 기본 pane을 추가하며, 분할 관리는 Windows Terminal이 그대로 담당합니다. 바를 닫으면 각 pane의 사용량 행이 복구됩니다. 같은 도구를 여러 pane에서 실행해도 함께 사용할 수 있습니다.
+Windows Terminal에서는 `ai-battery setup` 후 **같은 탭의 두 pane 이상에서 AI를 실행하면 통합 바가 자동으로 표시**됩니다. 각 AI pane에는 첫 행이 남고, 기존 분할 전체 아래의 얇은 기본 pane에 사용량을 함께 표시합니다. 같은 도구를 여러 pane에서 실행해도 동작합니다. AI가 한 pane에서만 실행 중이면 기존 두 행을 유지합니다.
+
+분할을 닫거나 AI를 종료해 실행 중인 AI pane이 하나 이하로 줄면 바가 자동으로 닫히고 개별 표시로 복귀합니다. 분할 관리는 Windows Terminal이 그대로 담당합니다. 명령 팔레트(Ctrl+Shift+P)의 **AI Battery: Attach shared status bar**로 직접 표시할 수도 있습니다.
 
 ```powershell
 ai-battery wt          # 통합 바가 있는 새 탭
@@ -113,7 +115,7 @@ ai-battery config
 
 터미널 안에 설정창이 열립니다. **↑↓ 선택 · ←→ 순서 이동 · Space 표시/숨김 · Enter 저장 · Esc 취소**로 조작합니다. 체크된 도구만 표시되며, 미리보기에 선택한 순서와 표시 여부가 바로 반영됩니다. Enter를 누르면 TUI와 HUD에 함께 적용됩니다.
 
-Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. Windows Terminal 기본 분할의 통합 바는 위 명령 팔레트로 추가합니다.
+Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. Windows Terminal 기본 분할은 같은 탭에 AI pane이 두 개 이상이면 통합 바가 자동 표시됩니다.
 
 tmux는 기존 상태줄을 유지하고 **해당 세션에서 AI가 실행 중일 때만 두 번째 행에 배터리**를 표시합니다. AI가 모두 종료되면 추가 행을 접습니다. 다른 tmux 세션이나 터미널에서 실행 중인 AI는 표시 조건에 포함하지 않습니다.
 

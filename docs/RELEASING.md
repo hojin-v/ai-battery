@@ -4,6 +4,8 @@ The prepared version is **0.2.1**, following the published 0.2.0. Preparing or p
 
 ## Fixes in 0.2.1
 
+- Automatically attach the native Windows Terminal shared bar when at least two AI panes share a tab. Close it when the split or AI sessions end, preserve idle CLI sessions, and remember manual dismissal. Register one unused F24–F21 shortcut with foreground/tab/modifier guards; preserve JSONC comments and other settings, and restore only owned changes.
+
 - Keep native tmux status contents and append a session-scoped usage row only while Codex, Claude or Gemini runs in its panes. Restore the original row count and format on exit or reset; detect tools behind shell/Python launchers too.
 - Share Gemini quota snapshots across Windows and WSL, retain observation time for unchanged payloads and serialize account updates. Select Codex usage by event timestamp across sessions and remove the separate Claude cache path. Use the same canonical readings for all renderers.
 - Default desktop HUD polling to two seconds; remove stale weekly/value backfills and rapid retries that cannot request new provider data. Expire failed HUD polls and reset Codex windows to unknown until another real observation arrives.
