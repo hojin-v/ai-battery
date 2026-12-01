@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -42,6 +43,7 @@ tmux_conf = home / '.tmux.conf'
 tmux_conf.write_text('set -g status-left "KEEP_LEFT"\nset -g status-right "USER_CLOCK"\n')
 codex_conf = home / '.codex/config.toml'
 codex_conf.write_text('model = "user-model"\n[tui]\nstatus_line = ["context-remaining"]\n')
+original_codex_config = codex_conf.read_bytes()
 event = {'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'type': 'event_msg',
          'payload': {'type': 'token_count', 'rate_limits': {'limit_id': 'codex', 'primary': {
              'used_percent': 26, 'window_minutes': 300, 'resets_at': int(time.time()) + 3600}}}}
@@ -114,7 +116,14 @@ try:
     refreshed = setup()
     assert refreshed['codex']['ok'] and refreshed['codex']['wrapperPath'] == str(wrapper)
     assert refreshed['tmux']['ok'] and wrapper.exists()
-    assert codex_conf.read_bytes() == saved_config
+    if tarball:
+        # New releases may update managed first-row fields. Every other
+        # setting and the original recovery snapshot must survive the upgrade.
+        unmanaged = lambda text: re.sub(rb'(?m)^[ \t]*status_line(?:_use_colors)?[ \t]*=.*(?:\r?\n|$)', b'', text)
+        assert unmanaged(codex_conf.read_bytes()) == unmanaged(saved_config)
+        assert refreshed['codex']['statusLine']['ok']
+    else:
+        assert codex_conf.read_bytes() == saved_config
     assert (home / '.bashrc').read_bytes() == saved_shell
     assert 'bin/ai-battery.js' in tmux_conf.read_text()
     assert 'USER_CLOCK' in tmux_conf.read_text()
@@ -159,6 +168,7 @@ try:
     # Reset changes future launches; it must not stop an attached command.
     command([node, cli, 'reset', 'codex', '--json'])
     assert not wrapper.exists()
+    assert codex_conf.read_bytes() == original_codex_config
     running.send('after-reset\n')
     running.until('CODEX_ECHO:after-reset')
     repaired = setup()

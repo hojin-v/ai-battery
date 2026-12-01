@@ -1,6 +1,15 @@
 # npm release
 
-The prepared version is **0.1.29**, following the published 0.1.28. Preparing or pushing this release does not publish it to npm.
+The prepared version is **0.2.0**, following the published 0.1.29. This minor release adds Gemini support and shared display configuration. Preparing or pushing this release does not publish it to npm.
+
+## Changes in 0.2.0
+
+- Add Gemini (agy CLI) quota capture and native statusline output in both inline and alternate-screen modes. Use `gemini` as the primary target name, with `antigravity` and `agy` aliases. Fix Windows command quoting for installation paths containing spaces, Unicode and shell metacharacters.
+- Configure every provider with plain `ai-battery setup`, including Codex's built-in first row: model/reasoning, directory, branch, committed changes and remaining context. Individual setup remains available, and previous settings are saved for restore.
+- Add the inline `ai-battery config` editor for shared provider visibility and order. Keep keyboard hints on one line and erase reflowed rows correctly after terminal resizing.
+- Align HUD columns across providers, preserve official logo colors, and avoid hiding controls or replacing unchanged images during refresh.
+- Restrict responsive battery bars to 10, 5 and 4 cells, adding a 5h-only stage before hiding window details.
+- Follow the system UI language for neutral locales, including Windows UI language under WSL. Simplify the README and add terminal/HUD previews.
 
 ## Fixes in 0.1.29
 
@@ -32,18 +41,20 @@ The active runner keeps its Python code until the next launch. Updating the CLI 
 ```text
 npm run check
 npm run smoke:linux
-mkdir -p .cache/releases/0.1.29
+mkdir -p .cache/releases/0.2.0
 npm pack --dry-run --json
-npm pack --pack-destination .cache/releases/0.1.29 --json
+npm pack --pack-destination .cache/releases/0.2.0 --json
 ```
 
 The regression suite includes real PTYs: an already-running wrapped Codex remains interactive during setup, the same Bash command cache launches it again, a fresh shell displays the usage row, and an attached tmux client displays the bar after live setup. An open wrapper reader retains its old bytes, compatibility command paths and recovery backups survive, and user Codex/shell/tmux settings are compared exactly.
 
 POSIX screen regressions replay actual output into a terminal emulator and inspect the rendered rows, cursor and scrollback. They cover repeated Korean error rows, narrow widths, wide/combining characters, control sequences, shorter replacement text, resize and keyboard input through a live PTY.
 
-Also install each of 0.1.24 and 0.1.27 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.1.29 tarball, and run default setup while the original terminal remains open. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.1.29/`.
+Install the published 0.1.29 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.2.0 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.2.0/`.
 
 The Linux GUI smoke test opens the actual popup in an isolated GNOME 50.1 Wayland session, verifies zero border width for the content and box pointer, and saves a screenshot. It also checks shared macOS SVG size, provider visibility, extension fallback/reconnect and shutdown. Native Windows/macOS runtime tests require their respective environments; platform-neutral regressions still run here.
+
+On Windows or WSL with Windows Node installed, `npm run check` also installs the source into a native Windows fixture path containing spaces, Unicode and shell metacharacters. It upgrades the old Gemini hook, runs the generated command through `cmd /c` with JSON stdin, and verifies header, usage, privacy, rendering preferences and reset. The optional agy/ConPTY check in `scripts/helpers/windows-statusline.mjs` verifies the actual inline and alternate-screen TUIs without sending a model prompt.
 
 Inspect the tarball for runtime modules, stable bin entrypoints and required platform files. Exclude tests, logs, credentials, node_modules and `.cache`. Publish the exact tested tarball.
 
@@ -51,16 +62,16 @@ Inspect the tarball for runtime modules, stable bin entrypoints and required pla
 
 ```text
 npm whoami
-npm publish .cache/releases/0.1.29/ai-battery-0.1.29.tgz --access public --tag latest
+npm publish .cache/releases/0.2.0/ai-battery-0.2.0.tgz --access public --tag latest
 npm view ai-battery version dist-tags --json
 ```
 
-Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.1.29 is already published, increment the version and repeat verification. Tag the tested commit `v0.1.29` after publication.
+Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.2.0 is already published, increment the version and repeat verification. Tag the tested commit `v0.2.0` after publication.
 
 ## Update and enable terminal display
 
 ```text
-npm install -g ai-battery@0.1.29
+npm install -g ai-battery@0.2.0
 ai-battery setup
 ai-battery setup tmux
 tmux
