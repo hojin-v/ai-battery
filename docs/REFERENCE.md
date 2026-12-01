@@ -20,7 +20,7 @@ status_line_use_colors = false
 
 Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity-cli/settings.json`의 `statusLine`에 저장합니다. 다른 도구의 명령을 교체하려면 `ai-battery setup claude --force` 또는 `ai-battery setup gemini --force`를 사용하세요. 기존 설정은 복구 기록에 먼저 저장합니다.
 
-`--usage-row`는 배터리 행을 항상 표시하고, `--no-usage-row`는 헤더만 남깁니다. 두 옵션 없이 setup을 다시 실행하면 자동 표시 방식으로 돌아갑니다. `AI_BATTERY_TMUX=row`는 tmux에서도 pane별 배터리 행을 유지합니다.
+`--usage-row`는 배터리 행을 켜고, `--no-usage-row`는 헤더만 남깁니다. 두 옵션 없이 setup을 다시 실행하면 자동 표시 방식으로 돌아갑니다. Windows Terminal에서는 켜진 행도 같은 탭의 대표 pane에만 표시합니다. `AI_BATTERY_PANE_SHARING=0`으로 pane별 표시를 유지할 수 있습니다. `AI_BATTERY_TMUX=row`는 tmux에서도 pane별 배터리 행을 유지합니다.
 
 ## 표시 순서 설정
 
@@ -51,6 +51,10 @@ Windows Codex는 기본적으로 터미널 화면과 배터리 행을 합성합�
 Windows HUD는 PowerShell/WinForms를 사용합니다. `-Mode floating`, `-Mode statusline`, `-Mode tray`를 지원하고, `--dock-console --dock-position bottom` 또는 `tabs`로 터미널에 붙일 수 있습니다. 위치는 드래그 후 저장됩니다. `--backdrop`은 글자 뒤 배경을 켭니다.
 
 Gemini(agy)는 [자체 statusline hook](https://antigravity.google/docs/cli/statusline)으로 입력창 아래에 첫 행과 사용량 행을 표시합니다. [Rendering Mode](https://antigravity.google/docs/settings?tab=cli)의 `altScreenMode: "default"`는 대화를 인라인으로, `"always"`는 전체 TUI를 대체 화면에 표시하며 두 모드에서 같은 hook을 사용합니다. setup은 이 설정을 변경하지 않습니다. Gemini에는 터미널 합성 wrapper나 연동 HUD를 추가하지 않습니다.
+
+Windows Terminal의 native CLI는 같은 탭에서 사용량을 표시할 대표 프로세스를 선정합니다. 같은 도구의 여러 인스턴스도 PID와 생성 시각으로 구분하며, 첫 행은 각 CLI에 남깁니다. 창 식별은 ConPTY 콘솔의 실제 소유 HWND, 탭 식별은 세션 시작 시 읽은 UI Automation 탭 ID를 사용합니다. 입력 전송·분할 생성·렌더링 모드 변경은 하지 않습니다. Codex의 기존 pane 렌더러는 중복 사용량 행의 공간만 반환합니다.
+
+대표가 닫히면 다음 hook 실행(또는 Codex의 주기 갱신)에서 전환합니다. 외부에서 강제로 재출력을 요청하지 않으므로, 유휴 상태에서는 CLI의 다음 화면 갱신까지 기다릴 수 있습니다. 실행 중인 pane을 같은 창의 다른 탭으로 옮겼다면 해당 CLI를 다시 실행해 탭 연결을 갱신하세요. 창·탭을 확인할 수 없는 터미널과 WSL·다른 OS에서는 각 세션 표시를 유지합니다.
 
 Windows Gemini hook의 경로 오류는 수정된 설치본에서 `ai-battery setup gemini`로 다시 등록하면 해결됩니다. 공백·한글이 있는 설치 경로도 지원합니다. agy가 연속 오류로 hook을 비활성화했다면 재시작하거나 `/statusline enable`을 실행하세요.
 

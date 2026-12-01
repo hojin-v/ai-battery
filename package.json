@@ -1,6 +1,6 @@
 {
   "name": "ai-battery",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Tiny terminal battery meter for local Codex, Claude Code and Gemini CLI usage.",
   "type": "module",
   "keywords": [
@@ -42,6 +42,7 @@
     "scripts/linux-gnome-menu-check.mjs",
     "scripts/linux-gnome-menu-smoke.js",
     "vendor/rowpty/RowPty.cs",
+    "vendor/PaneContext.cs",
     "docs/*.svg",
     "docs/RELEASING.md",
     "docs/REFERENCE.md",

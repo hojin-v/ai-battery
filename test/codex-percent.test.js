@@ -422,7 +422,11 @@ test("Windows HUD prefetch can run the local battery CLI without a scoped-path R
 
   const result = withEnv({
     HOME: path.join(tmpDir, "home"),
-    AI_BATTERY_STATE_DIR: path.join(tmpDir, "state")
+    USERPROFILE: path.join(tmpDir, "home"),
+    CODEX_HOME: path.join(tmpDir, "home", ".codex"),
+    AI_BATTERY_STATE_DIR: path.join(tmpDir, "state"),
+    AI_BATTERY_SHARED_USAGE_STATE_DIR: path.join(tmpDir, "shared"),
+    AI_BATTERY_HUD_NO_PREFETCH: undefined
   }, () => prefetchInitialJson("", false, CLI_PATH));
 
   assert.equal(typeof result, "string");
@@ -1330,7 +1334,7 @@ test("setup compiles rowpty locally from the vendored source", { skip: process.p
   assert.equal(second.compiled, false);
 });
 
-test("Windows Claude setup installs the native HUD launcher", { skip: process.platform !== "win32" }, (t) => {
+test("Windows Claude setup uses its native statusline without installing a HUD host", { skip: process.platform !== "win32" }, (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-claude-launcher-"));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const homeDir = path.join(tmpDir, "home");
@@ -1350,9 +1354,18 @@ test("Windows Claude setup installs the native HUD launcher", { skip: process.pl
 
   assert.equal(setup.status, 0, setup.stderr);
   const result = JSON.parse(setup.stdout);
-  assert.equal(result.claude.launcher.ok, true);
-  assert.equal(fs.existsSync(path.join(dataDir, "bin", "rowpty.exe")), true);
-  assert.match(result.claude.command, /--attach-hud/);
+  assert.equal(result.claude.launcher, undefined);
+  assert.equal(fs.existsSync(path.join(dataDir, "bin", "rowpty.exe")), false);
+  assert.ok(fs.readdirSync(path.join(dataDir, "bin")).some(name => /^pane-context-[a-f0-9]{16}\.exe$/.test(name)));
+  assert.doesNotMatch(result.claude.command, /--attach-hud/);
+  const doctor = spawnNode([CLI_PATH, "doctor", "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: homeDir, XDG_STATE_HOME: path.join(tmpDir, "state"),
+      AI_BATTERY_DATA_DIR: dataDir, AI_BATTERY_NO_UPDATE_CHECK: "1" },
+    timeout: 15000
+  });
+  assert.equal(doctor.status, 0, doctor.stderr);
+  assert.equal(JSON.parse(doctor.stdout).claude.statusLine.needsRefresh, false);
 });
 
 test("rowpty executable resolution honors the explicit env override", (t) => {
@@ -2678,13 +2691,15 @@ test("uninstall keeps the Codex recovery backup when a managed status key was ed
 });
 
 test("Claude statusLine header appends context inline after the directory", () => {
+  const headerHome = process.platform === "win32" ? "C:/Users/header-fixture" : "/home/header-fixture";
   const line = withEnv({
+    HOME: headerHome,
     AI_BATTERY_COLUMNS: "100",
     AI_BATTERY_HEADER_COLUMN_GUARD: "0",
     AI_BATTERY_COLUMN_GUARD: undefined
   }, () => claudeHeader({
     model: { display_name: "Opus" },
-    workspace: { project_dir: "/home/hojin/Projects" },
+    workspace: { project_dir: `${headerHome}/Projects` },
     context_window: { remaining_percentage: 83 }
   }, {
     style: "plain",
@@ -3181,7 +3196,7 @@ test("Claude setup can persist a header-only pane statusLine", (t) => {
     const command = JSON.parse(fs.readFileSync(settingsPath, "utf8")).statusLine.command;
     assert.match(command, /capture-claude/);
     assert.match(command, /--no-usage-row/);
-    if (process.platform === "win32") assert.match(command, /--attach-hud/);
+    assert.doesNotMatch(command, /--attach-hud/);
   });
 });
 

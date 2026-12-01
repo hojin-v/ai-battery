@@ -28,7 +28,7 @@ function fixture(t) {
   function write(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); return file; }
   const native = write(path.join(root, "fixture-bin", process.platform === "win32" ? "codex.cmd" : "codex"), process.platform === "win32" ? "@echo off\r\necho fixture-codex\r\n" : "#!/bin/sh\necho fixture-codex\n");
   fs.chmodSync(native, 0o755);
-  const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex,
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, LANGUAGE: "en",
     TMUX: "", AI_BATTERY_TMUX_STATUS: "",
     XDG_CONFIG_HOME: path.join(root, "xdg-config"), XDG_DATA_HOME: path.join(root, "xdg-data"),
     LOCALAPPDATA: path.join(root, "localappdata"), APPDATA: path.join(root, "appdata"), TEMP: temp, TMP: temp, TMPDIR: temp,

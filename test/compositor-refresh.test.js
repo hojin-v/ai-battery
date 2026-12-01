@@ -122,3 +122,43 @@ test("colored battery text retains original styles and repeated output produces 
     assert.match(compositor.snapshot().status, /Claude/);
   } finally { await compositor.dispose(); }
 });
+
+test("sharing releases the duplicate row to Codex and restores it on takeover", async () => {
+  const writes = [];
+  const input = [];
+  const host = new Terminal({ allowProposedApi: true, cols: 70, rows: 12 });
+  const compositor = new HeadlessTerminalCompositor({ columns: 70, rows: 12, frameIntervalMs: 0,
+    writeHost: data => { writes.push(data); return true; }, onReply: data => input.push(data) });
+  const drain = async () => {
+    await compositor.flush();
+    for (const data of writes.splice(0)) await new Promise(resolve => host.write(data, resolve));
+  };
+  try {
+    compositor.start();
+    await compositor.write("\x1b[?1049h\x1b[10;1Hmodel high | workspace\x1b[11;1H? for shortcuts");
+    await compositor.setStatusText("Codex 76% | Gemini 98%");
+    await drain();
+    assert.match(host.buffer.active.getLine(11).translateToString(true), /Gemini/);
+    await compositor.setStatusVisible(false);
+    assert.equal(compositor.childRows, 12);
+    await compositor.write("\x1b[11;1H\x1b[2Kmodel high | workspace\x1b[12;1H\x1b[2K? for shortcuts");
+    await drain();
+    assert.match(host.buffer.active.getLine(10).translateToString(true), /model high/);
+    assert.match(host.buffer.active.getLine(11).translateToString(true), /shortcuts/);
+    assert.doesNotMatch(host.buffer.active.getLine(11).translateToString(true), /Gemini/);
+    compositor.input("\x1b[A");
+    assert.equal(input.at(-1), "\x1b[A");
+    await compositor.setStatusVisible(true);
+    assert.equal(compositor.childRows, 11);
+    await compositor.write("\x1b[10;1H\x1b[2Kmodel high | workspace\x1b[11;1H\x1b[2K? for shortcuts");
+    await drain();
+    assert.match(host.buffer.active.getLine(9).translateToString(true), /model high/);
+    assert.match(host.buffer.active.getLine(10).translateToString(true), /shortcuts/);
+    assert.match(host.buffer.active.getLine(11).translateToString(true), /Gemini/);
+    await compositor.setStatusVisible(false);
+    await compositor.resize(40, 16);
+    assert.equal(compositor.childRows, 16);
+    assert.equal(compositor.terminal.rows, 16);
+    assert.equal(compositor.snapshot().bufferType, "alternate");
+  } finally { await compositor.dispose(); host.dispose(); }
+});

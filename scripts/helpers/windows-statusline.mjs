@@ -88,7 +88,7 @@ async function checkAgyScreens(statusLine) {
 
 try {
   fs.mkdirSync(installed);
-  for (const file of ["package.json", "lib", "bin", "docs"]) {
+  for (const file of ["package.json", "lib", "bin", "docs", "vendor"]) {
     copyFixture(path.join(source, file), path.join(installed, file));
   }
   fs.mkdirSync(path.dirname(settings), { recursive: true });

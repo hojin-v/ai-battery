@@ -59,19 +59,17 @@ agy
 
 창을 좁히면 **10칸·전체 정보 → 5칸·전체 정보 → 5칸·5h 리셋 시각 → 10칸·잔량만 → 5칸·잔량만 → 4칸·잔량만** 순서로 줄어듭니다. 한 칸은 각각 10%·20%·25%이며, 숫자 퍼센트는 그대로 표시합니다.
 
-Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다. `setup`만 실행해도 공통 첫 행이 설정되며, 이전 설정은 `reset`으로 복원할 수 있도록 저장합니다. Windows의 Claude는 기본적으로 헤더와 연동 HUD를 사용하며, 터미널에도 배터리 행을 표시하려면 다음처럼 설정합니다.
-
-```bash
-ai-battery setup claude --usage-row
-```
+Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다. `setup`만 실행해도 공통 첫 행이 설정되며, 이전 설정은 `reset`으로 복원할 수 있도록 저장합니다. Windows의 Claude도 기본적으로 터미널 안에 두 행을 표시합니다.
 
 Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모두 자체 statusline에 첫 행과 사용량 행을 표시합니다. `setup gemini`는 렌더링 모드를 유지하며 터미널 연동 HUD를 추가하지 않습니다. [agy 렌더링 모드](https://antigravity.google/docs/settings?tab=cli)
+
+Windows Terminal의 기존 분할에서는 **각 pane에 첫 행을 유지하고, 같은 탭의 한 pane에만 공통 사용량 행**을 표시합니다. Codex·Claude·Gemini를 섞거나 agy만 두 개 실행해도 적용됩니다. 대표 세션이 종료되면 남은 세션의 다음 상태 갱신에서 전환합니다. 사용량 행은 대표 pane의 너비를 사용하며, 별도 HUD나 분할창을 만들지 않습니다.
 
 ## 운영체제별 UI
 
 | 환경 | 터미널 안 | 데스크톱 HUD |
 | --- | --- | --- |
-| Windows | Codex 하단 고정 배터리 행, Claude·Gemini 내장 statusline | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
+| Windows | Codex 하단 고정 배터리 행, Claude·Gemini 내장 statusline. Windows Terminal 분할은 공통 사용량 한 행 | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
 | WSL | 터미널 하단 배터리 행·statusline, tmux 공통 행 | Windows 데스크톱에 같은 floating HUD |
 | Linux | 터미널 하단 배터리 행·statusline, tmux 공통 행 | GNOME 상단 패널과 상세 메뉴. 다른 데스크톱은 StatusNotifier 패널 |
 | macOS | 터미널 하단 배터리 행·statusline, tmux 공통 행 | 상단 메뉴바에 로고·짧은 배터리·퍼센트, 클릭하면 상세 메뉴 |
@@ -108,7 +106,7 @@ ai-battery config
 
 터미널 안에 설정창이 열립니다. **↑↓ 선택 · ←→ 순서 이동 · Space 표시/숨김 · Enter 저장 · Esc 취소**로 조작합니다. 체크된 도구만 표시되며, 미리보기에 선택한 순서와 표시 여부가 바로 반영됩니다. Enter를 누르면 TUI와 HUD에 함께 적용됩니다.
 
-분할창에서 공통 배터리 행을 한 번만 보려면 tmux를 사용하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. `--usage-row`로 행을 강제한 설정이 있다면 두 번째 명령으로 자동 표시 방식으로 되돌립니다.
+Windows Terminal 분할은 `setup` 후 자동으로 중복 행을 줄입니다. Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다.
 
 ```bash
 ai-battery setup tmux

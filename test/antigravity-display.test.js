@@ -30,6 +30,32 @@ function payload(extra = {}) {
       "claude-gpt": { remaining_fraction: 0.21, reset_in_seconds: 3600 } }, ...extra };
 }
 
+test("Gemini reset restores settings after agy omits documented statusline defaults", t => {
+  const f = fixture(t);
+  const original = { model: "user-model", altScreenMode: "always", statusLine: { type: "command", command: "user-status", padding: 2 } };
+  f.write(f.settings, original);
+  const setup = f.run(["setup", "gemini", "--force", "--json"]);
+  assert.equal(setup.status, 0, setup.stderr + setup.stdout);
+  const settings = JSON.parse(fs.readFileSync(f.settings, "utf8"));
+  for (const key of ["padding", "enabled", "type", "stack_with_default"]) delete settings.statusLine[key];
+  f.write(f.settings, settings);
+  const reset = f.run(["reset", "gemini", "--json"]);
+  assert.equal(reset.status, 0, reset.stderr + reset.stdout);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.settings, "utf8")), original);
+});
+
+test("Gemini reset preserves changed statusline options and recovery records", t => {
+  const f = fixture(t);
+  assert.equal(f.run(["setup", "gemini", "--json"]).status, 0);
+  const settings = JSON.parse(fs.readFileSync(f.settings, "utf8"));
+  settings.statusLine.padding = 2;
+  f.write(f.settings, settings);
+  const reset = f.run(["reset", "gemini", "--json"]);
+  assert.equal(reset.status, 1, reset.stderr + reset.stdout);
+  assert.equal(JSON.parse(reset.stdout).results.antigravity.retainedBackup, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.settings, "utf8")), settings);
+});
+
 function periodPayload() {
   return payload({ quota: {
     "3p-5h": { remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
