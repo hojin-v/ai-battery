@@ -219,50 +219,27 @@ function Copy-MissingProperty($Target, $Source, [string]$Name) {
 }
 
 function Merge-HudSnapshot($Snapshot, $CachedSnapshot) {
+  # The CLI already selects the newest shared provider data. Do not mix a
+  # previous quota or weekly bucket back into that authoritative snapshot.
   if (-not $Snapshot -or -not $Snapshot.results) { return $CachedSnapshot }
-  $Snapshot.results = @($Snapshot.results)
-  $nowUtc = [datetime]::UtcNow
-
-  for ($i = 0; $i -lt $Snapshot.results.Count; $i += 1) {
-    $current = $Snapshot.results[$i]
-    if (-not $current -or -not $current.provider) { continue }
-
-    $usable = [bool]$current.ok -and $null -ne $current.percentRemaining
-    if ($usable) {
-      $current | Add-Member -NotePropertyName "hudCachedAt" -NotePropertyValue $nowUtc.ToString("o") -Force
-    }
-    # agy readings already come from a local cache; expired buckets must stay unknown.
-    if ($current.provider -eq "antigravity") { continue }
-
-    $cached = $null
-    if ($CachedSnapshot) { $cached = Get-Provider $CachedSnapshot $current.provider }
-    if (-not $cached -or -not $cached.ok -or $null -eq $cached.percentRemaining) { continue }
-
-    if ($usable) {
-      Copy-MissingProperty $current $cached "secondary"
-      continue
-    }
-
-    # A transient read failure or a fallback row would flash "?"; keep the
-    # last good reading instead, as long as it is reasonably recent.
-    $cachedAt = $cached.hudCachedAt
-    if (-not $cachedAt) { $cachedAt = $CachedSnapshot.generatedAt }
-    $ageSeconds = $null
-    try {
-      $ageSeconds = ($nowUtc - ([datetime]$cachedAt).ToUniversalTime()).TotalSeconds
-    } catch {
-      $ageSeconds = $null
-    }
-    if ($null -eq $ageSeconds -or $ageSeconds -lt -60 -or $ageSeconds -gt 1800) { continue }
-
-    $replacement = $cached | Select-Object *
-    if ($null -ne $current.running) {
-      $replacement | Add-Member -NotePropertyName "running" -NotePropertyValue $current.running -Force
-    }
-    $Snapshot.results[$i] = $replacement
-  }
-
   return $Snapshot
+}
+
+function Get-CurrentHudSnapshot($Snapshot) {
+  if (-not $Snapshot -or $Snapshot.staleData) { return $Snapshot }
+  $age = 999999
+  try { $age = ([datetime]::UtcNow - ([datetime]$Snapshot.generatedAt).ToUniversalTime()).TotalSeconds } catch {}
+  if ($age -le [math]::Max(10, 2 * $Interval + 2)) { return $Snapshot }
+  $result = $Snapshot | Select-Object *
+  $result | Add-Member -NotePropertyName "staleData" -NotePropertyValue $true -Force
+  $result.results = @($Snapshot.results | ForEach-Object {
+    $row = $_ | Select-Object *
+    foreach ($pair in @(@("ok", $false), @("percentRemaining", $null), @("percentUsed", $null), @("primary", $null), @("secondary", $null))) {
+      $row | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force
+    }
+    $row
+  })
+  return $result
 }
 
 function ConvertTo-HudTexts($Snapshot) {
@@ -310,7 +287,7 @@ function Get-Texts {
       $snapshot = Merge-HudSnapshot (Invoke-AiBatteryJson) $cachedSnapshot
     } catch {
       if ($cachedSnapshot) {
-        $snapshot = $cachedSnapshot
+        $snapshot = Get-CurrentHudSnapshot $cachedSnapshot
       } else {
         throw
       }
@@ -324,7 +301,6 @@ $script:latestSnapshot = $null
 $script:fetchPowerShell = $null
 $script:fetchHandle = $null
 $script:lastFetchStartUtc = [datetime]::MinValue
-$script:weeklyRetryCount = 0
 
 function Start-SnapshotFetch {
   if ($script:fetchPowerShell) { return }

@@ -10,10 +10,10 @@ property titleCommand : ""
 property detailCommand : ""
 property tooltipCommand : ""
 property stateCommand : ""
-property refreshInterval : 10
-property activeRefreshInterval : 10
-property readyRefreshInterval : 10
-property idleRefreshInterval : 30
+property refreshInterval : 2
+property activeRefreshInterval : 2
+property readyRefreshInterval : 2
+property idleRefreshInterval : 2
 property fastRefreshInterval : 2
 property fastUntilDate : missing value
 property lastHudState : ""
@@ -69,15 +69,8 @@ end run
 
 on configureIntervals_()
   set activeRefreshInterval to refreshInterval
-  if activeRefreshInterval is greater than 10 then set activeRefreshInterval to 10
-
   set readyRefreshInterval to refreshInterval
-  if readyRefreshInterval is less than 10 then set readyRefreshInterval to 10
-  if readyRefreshInterval is greater than 15 then set readyRefreshInterval to 15
-
-  set idleRefreshInterval to refreshInterval * 3
-  if idleRefreshInterval is less than 30 then set idleRefreshInterval to 30
-  if idleRefreshInterval is greater than 60 then set idleRefreshInterval to 60
+  set idleRefreshInterval to refreshInterval
 
   set fastRefreshInterval to 2
   if refreshInterval is less than 2 then set fastRefreshInterval to refreshInterval

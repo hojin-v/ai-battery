@@ -347,3 +347,7 @@ Claude 使用量显示从安装 Claude Code statusLine hook 后开始可用。
 - Claude statusLine 只提供使用率和 reset 时间，因此真实 hit 状态会结合 Claude 留下的 429 rate-limit 日志一起反映。
 - HUD 在 Windows 上基于 PowerShell/WinForms，在 macOS 上基于 menu bar status item。WSL 中会同时使用 `powershell.exe` 和 `wsl.exe`。
 - `ai-battery-run` 是 PTY wrapper。一些全屏 TUI 可能会因为清屏 escape sequence 让 status row 短暂晃动。
+
+## Windows Terminal 共享栏
+
+Windows 下的 setup 会在命令面板（Ctrl+Shift+P）注册 **AI Battery: Attach shared status bar**。它在现有分屏整体下方添加一个窄的原生窗格；每个 AI 窗格保留首行，底部统一显示全宽使用量。关闭共享栏后恢复各窗格的使用量行。使用 `ai-battery wt` 打开带共享栏的新标签页，或用 `ai-battery wt --attach` 查看现有分屏的操作说明。`ai-battery reset wt` 移除集成。WSL 窗格通过 tmux 合并显示。

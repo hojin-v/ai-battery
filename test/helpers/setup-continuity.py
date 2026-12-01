@@ -125,7 +125,7 @@ try:
     else:
         assert codex_conf.read_bytes() == saved_config
     assert (home / '.bashrc').read_bytes() == saved_shell
-    assert 'bin/ai-battery.js' in tmux_conf.read_text()
+    assert 'bin/ai-battery-tmux.js' in tmux_conf.read_text()
     assert 'USER_CLOCK' in tmux_conf.read_text()
     running.send('after-setup\n')
     running.until('CODEX_ECHO:after-setup')
@@ -150,8 +150,6 @@ try:
     if tmux:
         command([tmux, '-S', socket, '-f', str(tmux_conf), 'new-session', '-d', '-s', 'continuity', '-x', '120', '-y', '30'])
         server_pid = command([tmux, '-S', socket, 'display-message', '-p', '#{pid}']).strip()
-        command([tmux, '-S', socket, 'set-option', '-g', 'status', 'off'])
-        command([tmux, '-S', socket, 'set-option', '-g', 'status-right', 'STALE_COMMAND'])
         client = Terminal([tmux, '-S', socket, 'attach-session', '-t', 'continuity'], env)
         deadline = time.monotonic() + 3
         while command([tmux, '-S', socket, 'display-message', '-p', '#{session_attached}']).strip() != '1':
@@ -160,10 +158,12 @@ try:
         live_env = dict(env, TMUX=f'{socket},{server_pid},0')
         active = setup(custom_env=live_env)
         assert active['tmux']['active'], active
-        assert command([tmux, '-S', socket, 'show-option', '-gv', 'status']).strip() == 'on'
+        assert command([tmux, '-S', socket, 'show-option', '-Av', '-t', 'continuity', 'status']).strip() == 'on'
         assert command([tmux, '-S', socket, 'show-option', '-gv', 'status-left']).strip() == 'KEEP_LEFT'
-        assert 'bin/ai-battery.js' in command([tmux, '-S', socket, 'show-option', '-gv', 'status-right'])
+        assert command([tmux, '-S', socket, 'show-option', '-gv', 'status-right']).strip() == 'USER_CLOCK'
+        command([tmux, '-S', socket, 'send-keys', '-t', 'continuity', 'codex', 'Enter'])
         client.until('69%')
+        assert command([tmux, '-S', socket, 'show-option', '-Av', '-t', 'continuity', 'status']).strip() == '2'
         checks.append('An already-attached tmux client redraws the usage bar without reconnecting')
     # Reset changes future launches; it must not stop an attached command.
     command([node, cli, 'reset', 'codex', '--json'])

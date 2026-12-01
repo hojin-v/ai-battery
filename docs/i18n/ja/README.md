@@ -347,3 +347,7 @@ Claude の使用量表示は、Claude Code statusLine hook をインストール
 - Claude statusLine は使用率と reset 時刻だけを提供するため、実際の hit 状態は Claude が残した 429 rate-limit ログと合わせて反映します。
 - HUD は Windows では PowerShell/WinForms ベース、macOS では menu bar status item ベースです。WSL では `powershell.exe` と `wsl.exe` を一緒に使います。
 - `ai-battery-run` は PTY wrapper です。一部の全画面 TUI では画面を消去する escape sequence のため、status row が一時的に揺れることがあります。
+
+## Windows Terminal の共有バー
+
+Windows 版の setup は、コマンドパレット（Ctrl+Shift+P）に **AI Battery: Attach shared status bar** を登録します。既存の分割全体の下に細い標準ペインを追加し、各 AI ペインには先頭行、下部には全幅の使用量を表示します。バーを閉じると各ペインの使用量行が戻ります。`ai-battery wt` で新しいタブを開き、`ai-battery wt --attach` で既存の分割への追加方法を確認できます。解除は `ai-battery reset wt`。WSL の行統合には tmux を使用します。

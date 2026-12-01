@@ -113,10 +113,10 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       assert.ok(result.stdout.includes(detail), command);
       assert.equal(result.stderr, "");
       if (command === "reset") {
-        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|all\]/);
+        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|wt\|all\]/);
       }
       if (command === "setup") {
-        assert.match(result.stdout, /setup \[codex\|claude\|gemini\|tmux\|all\]/);
+        assert.match(result.stdout, /setup \[codex\|claude\|gemini\|tmux\|wt\|all\]/);
         assert.ok(result.stdout.includes(language === "ko" ? "Codex 내장 첫 행" : "Codex's built-in first row"));
         assert.match(result.stdout, /antigravity, agy/);
         assert.doesNotMatch(result.stdout, /--configure-codex-statusline/);

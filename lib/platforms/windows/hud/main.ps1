@@ -1,5 +1,5 @@
 param(
-  [int]$Interval = 5,
+  [int]$Interval = 2,
   [string]$Position = $(if ($env:AI_BATTERY_HUD_POSITION) { $env:AI_BATTERY_HUD_POSITION } elseif ($env:CLAUDEX_BATTERY_HUD_POSITION) { $env:CLAUDEX_BATTERY_HUD_POSITION } else { "saved" }),
   [ValidateSet("tray", "statusline", "floating")]
   [string]$Mode = $(if ($env:AI_BATTERY_HUD_MODE) { $env:AI_BATTERY_HUD_MODE } elseif ($env:CLAUDEX_BATTERY_HUD_MODE) { $env:CLAUDEX_BATTERY_HUD_MODE } else { "floating" }),
@@ -1371,6 +1371,7 @@ if ($script:initialHudSnapshot) {
 } else {
   $script:latestSnapshot = $diskSnapshot
 }
+$script:latestSnapshot = Get-CurrentHudSnapshot $script:latestSnapshot
 Update-HudFromSnapshot $script:latestSnapshot
 Start-SnapshotFetch
 $style = [AiBatteryNative]::GetWindowLong($form.Handle, [AiBatteryNative]::GWL_EXSTYLE)

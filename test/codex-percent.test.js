@@ -1208,10 +1208,9 @@ test("tmux status block installs, updates in place, and uninstalls cleanly", { s
     assert.equal(first.changed, true);
     const text = fs.readFileSync(confPath, "utf8");
     assert.match(text, /set -g mouse on/);
-    assert.match(text, /AI_BATTERY_TMUX_STATUS 1/);
-    assert.match(text, /status-right "#\(/);
-    assert.match(text, /--bar-width 8/);
-    assert.match(text, /--tmux/);
+    assert.match(text, /run-shell -b/);
+    assert.match(text, /ai-battery-tmux\.js.*start.*--socket/);
+    assert.doesNotMatch(text, /set.*status-right/);
     assert.doesNotMatch(text, /--no-color/);
     assert.equal((text.match(/# >>> ai-battery tmux >>>/g) || []).length, 1);
 
@@ -1234,9 +1233,8 @@ test("tmux install preserves existing status-right and restores on uninstall", {
   withEnv({ AI_BATTERY_TMUX_CONF: confPath, AI_BATTERY_STATE_DIR: path.join(tmpDir, "state"), TMUX: undefined }, () => {
     installTmuxStatus();
     const text = fs.readFileSync(confPath, "utf8");
-    // Existing status-right must be preserved with battery appended to the right
-    assert.match(text, /status-right " %H:%M ".*#\(/s);
-    assert.equal((text.match(/set -g status-right/g) || []).length, 2); // original + our block
+    assert.match(text, /status-right " %H:%M "/);
+    assert.equal((text.match(/set -g status-right/g) || []).length, 1);
 
     uninstallTmuxStatus();
     // After removal, original line wins again

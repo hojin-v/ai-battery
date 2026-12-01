@@ -439,7 +439,7 @@ test("reset rejects invalid or misplaced targets without side effects", (t) => {
   }
   const help = f.run(["reset", "--help"]);
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|all\]/);
+  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|wt\|all\]/);
 });
 
 test("reset accepts direct integration targets and preserves shared caches", (t) => {

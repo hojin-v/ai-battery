@@ -122,3 +122,26 @@ test("colored battery text retains original styles and repeated output produces 
     assert.match(compositor.snapshot().status, /Claude/);
   } finally { await compositor.dispose(); }
 });
+
+
+test("a real shared bar can release the per-pane usage row and restore it without losing the header", async () => {
+  const writes = [];
+  const compositor = new HeadlessTerminalCompositor({ columns: 60, rows: 10, frameIntervalMs: 0,
+    writeHost(data) { writes.push(data); return true; } });
+  try {
+    compositor.start();
+    await compositor.write("\x1b[9;1HGPT high · work · main · 80% context left");
+    await compositor.setStatusText("Codex 70%");
+    await compositor.setStatusVisible(false);
+    assert.equal(compositor.childRows, 10);
+    writes.length = 0;
+    await compositor.setStatusText("Codex 69%");
+    await compositor.flush();
+    assert.doesNotMatch(writes.join(""), /Codex 69%/);
+    assert.match(compositor.snapshot().lines.join("\n"), /80% context left/);
+    await compositor.setStatusVisible(true);
+    await compositor.flush();
+    assert.equal(compositor.childRows, 9);
+    assert.match(writes.join(""), /Codex 69%/);
+  } finally { await compositor.dispose(); }
+});

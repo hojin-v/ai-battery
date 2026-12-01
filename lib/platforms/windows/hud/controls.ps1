@@ -396,14 +396,13 @@ function Invoke-HudPump {
     Write-HudSnapshot $merged
     Update-HudFromSnapshot $merged
 
-    $missingWeekly = @($merged.results | Where-Object { $_.ok -and $null -ne $_.percentRemaining -and $null -eq $_.secondary })
-    if ($missingWeekly.Count -gt 0 -and $script:weeklyRetryCount -lt 6) {
-      $script:weeklyRetryCount += 1
-      Start-SnapshotFetch
-      return
-    }
-    $script:weeklyRetryCount = 0
     return
+  }
+
+  $current = Get-CurrentHudSnapshot $script:latestSnapshot
+  if ($current -and -not [object]::ReferenceEquals($current, $script:latestSnapshot)) {
+    $script:latestSnapshot = $current
+    Update-HudFromSnapshot $current
   }
 
   if (-not $script:fetchPowerShell -and

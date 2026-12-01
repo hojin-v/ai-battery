@@ -4,7 +4,11 @@ The prepared version is **0.2.1**, following the published 0.2.0. Preparing or p
 
 ## Fixes in 0.2.1
 
-- Remove the mistaken suppression of usage rows in other Windows Terminal panes. A single chosen pane does not provide a full-width common bottom area. That requested layout remains unsupported with native splits and no external HUD or separate screen host; document the limitation accurately.
+- Keep native tmux status contents and append a session-scoped usage row only while Codex, Claude or Gemini runs in its panes. Restore the original row count and format on exit or reset; detect tools behind shell/Python launchers too.
+- Share Gemini quota snapshots across Windows and WSL, retain observation time for unchanged payloads and serialize account updates. Select Codex usage by event timestamp across sessions and remove the separate Claude cache path. Use the same canonical readings for all renderers.
+- Default desktop HUD polling to two seconds; remove stale weekly/value backfills and rapid retries that cannot request new provider data. Expire failed HUD polls and reset Codex windows to unknown until another real observation arrives.
+
+- Integrate the native Windows Terminal shared-bar worktree: a dedicated full-width bottom pane, hidden profile and command-palette actions. Preserve existing split trees; suppress per-pane usage only while the same tab has a live bar and restore it on closure. Existing splits use the root-container action because wt.exe cannot select a parent container. Keep WSL pane coordination in tmux. Preserve edited fragments and back up the earlier worktree fragment on migration.
 - Default Windows Claude to its native two-row statusline without an attached HUD or extra terminal host, and recognize this configuration in diagnostics.
 - Restore Gemini settings even when agy omits documented statusline defaults while saving. Preserve actual user changes and their recovery records.
 - Keep safe cleanup for artifacts from the withdrawn pane coordinator. Make native Windows tests independent of the user's locale and home directory.

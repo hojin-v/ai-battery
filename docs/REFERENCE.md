@@ -42,6 +42,14 @@ Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity
 
 `ai-battery --watch --show-paths`는 데이터 출처와 관측 시각을 보여줍니다. 계정 이메일과 transcript 내용은 Gemini 캐시에 저장하지 않습니다.
 
+Windows·WSL은 Codex와 Gemini의 사용량 전용 스냅샷을 공유합니다. 최신 사용량 이벤트 시각을 비교하고, 오래된 프로세스의 쓰기가 최신 값을 되돌리지 않도록 기록을 직렬화합니다. Gemini의 동일한 quota가 반복 전달될 때는 관측 시각을 갱신하지 않습니다. 대화별 context·작업 폴더는 이 사용량 스냅샷에 포함하지 않습니다. 테스트·휴대용 환경에서는 `AI_BATTERY_SHARED_USAGE_STATE_DIR`로 공유 위치를 지정합니다.
+
+HUD는 기본 2초 주기로 갱신하며 `--interval`로 지정한 간격을 따릅니다. agy의 statusline은 CLI 자체가 hook을 실행할 때 갱신됩니다. 새 공식 사용량이 아직 payload나 로그에 전달되지 않은 상태에서 서버의 현재 사용량을 추정하지 않습니다. 리셋 후 미수신 데이터와 오래 지속된 HUD 조회 실패는 이전 퍼센트를 새 값처럼 표시하지 않습니다.
+
+tmux 3.2 이상에서는 기존 상태줄 아래에 사용량 행을 추가하고, 해당 세션의 pane 안에서 Codex·Claude·Gemini가 모두 종료되면 원래 높이로 복원합니다. 기존 여러 상태 행도 보존합니다. tmux의 최대 5행을 이미 사용하는 세션에는 행을 추가하지 않고 pane별 표시를 유지합니다. `status-right`, 시계, 상태줄 갱신 주기를 배터리 설정으로 덮어쓰지 않습니다.
+
+Claude npm 설치 후 `claude native binary not installed`가 나오면 tmux 밖에서도 `claude --version`을 확인하세요. 설치 스크립트가 실행되지 않은 경우 설치된 패키지의 스크립트를 수동 실행할 수 있습니다: `node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"`. optional 패키지까지 누락됐다면 같은 Claude 버전을 optional 의존성과 함께 다시 설치해야 합니다.
+
 ## Windows·WSL
 
 Windows Codex는 기본적으로 터미널 화면과 배터리 행을 합성합니다. 대체 레이아웃은 `AI_BATTERY_WIN_LAYOUT=fullscreen`, `hud`, `plain`, `tui` 등으로 선택할 수 있습니다. 의존성이 준비되지 않으면 native HUD로 전환합니다.
@@ -52,13 +60,11 @@ Windows HUD는 PowerShell/WinForms를 사용합니다. `-Mode floating`, `-Mode 
 
 Gemini(agy)는 [자체 statusline hook](https://antigravity.google/docs/cli/statusline)으로 입력창 아래에 첫 행과 사용량 행을 표시합니다. [Rendering Mode](https://antigravity.google/docs/settings?tab=cli)의 `altScreenMode: "default"`는 대화를 인라인으로, `"always"`는 전체 TUI를 대체 화면에 표시하며 두 모드에서 같은 hook을 사용합니다. setup은 이 설정을 변경하지 않습니다. Gemini에는 터미널 합성 wrapper나 연동 HUD를 추가하지 않습니다.
 
-Windows Terminal의 기존 분할 전체 너비에 공통 하단 행을 표시하는 기능은 미구현입니다. Claude·Gemini hook과 Codex의 기존 렌더러는 각 pane 안에만 출력합니다. Windows Terminal의 [공통 하단 status bar 요청](https://github.com/microsoft/terminal/issues/3459)도 아직 열려 있습니다. 기존 분할을 유지하면서 외부 HUD나 별도 화면 관리 없이 이 영역을 추가하는 공식 API는 확인되지 않았습니다.
+Windows Terminal은 기본 pane을 이용한 통합 바를 제공합니다. 설치와 사용법은 아래 **Windows Terminal 통합 바** 항목을 참조하세요. 기본 pane의 최소 높이는 두 셀이며 Windows 네이티브 AI pane의 중복 사용량만 접습니다. WSL의 공통 행은 tmux를 사용합니다.
 
-한 pane만 남기고 다른 pane의 사용량을 숨기는 구현은 공통 영역을 만드는 동작과 달라 제거했습니다. Windows Terminal 분할에서 사용량 행은 각 pane에 표시하며, 이 동작을 공통 하단 영역 지원으로 안내하지 않습니다.
+Windows Gemini hook의 경로 오류는 `ai-battery setup gemini`로 다시 등록하면 해결됩니다. 공백·한글이 있는 설치 경로도 지원합니다. agy가 연속 오류로 hook을 비활성화했다면 재시작하거나 `/statusline enable`을 실행하세요.
 
-Windows Gemini hook의 경로 오류는 수정된 설치본에서 `ai-battery setup gemini`로 다시 등록하면 해결됩니다. 공백·한글이 있는 설치 경로도 지원합니다. agy가 연속 오류로 hook을 비활성화했다면 재시작하거나 `/statusline enable`을 실행하세요.
-
-WSL의 터미널 연동은 Python 3를 사용하고 HUD는 `powershell.exe`로 Windows 데스크톱에 표시합니다. Windows와 WSL의 Codex 세션과 `/resume` 저장소는 서로 독립적입니다. 계정 공통 사용량만 공유하므로 경로를 합치기 위해 `CODEX_HOME`을 변경할 필요가 없습니다.
+WSL의 터미널 연동은 Python 3를 사용하고 HUD는 `powershell.exe`로 Windows 데스크톱에 표시합니다. Windows와 WSL의 Codex 세션과 `/resume` 저장소는 서로 독립적입니다. 계정 공통 사용량만 공유하므로 `CODEX_HOME`을 변경할 필요가 없습니다.
 
 ## Linux·macOS
 
@@ -80,3 +86,11 @@ macOS는 시스템 메뉴바에 로고·배터리·퍼센트를 표시하고, �
 `ai-battery reset`은 관리형 연동을 복원하고 전용 생성 파일을 정리합니다. 사용자가 관리 항목을 수정했다면 파일과 복구 기록을 보존하며 종료 코드 1로 알립니다. 일부 대상만 지정하면 다른 연동과 공통 캐시는 유지합니다.
 
 설치·연동 상태는 `ai-battery doctor`, 전체 경로와 복구 기록은 `ai-battery doctor --json`에서 확인하세요. 삭제 후 현재 Bash가 이전 wrapper 경로를 기억한다면 `hash -r`을 실행합니다. zsh에서는 `rehash`, 또는 새 터미널을 사용합니다.
+
+## Windows Terminal 통합 바
+
+`ai-battery setup`은 Windows에서 숨김 프로필과 명령 팔레트 동작을 등록합니다. 기존 분할에서 Ctrl+Shift+P → **AI Battery: Attach shared status bar**를 선택하면 분할 트리 전체 아래에 얇은 기본 pane이 추가됩니다. 새 탭은 `ai-battery wt`로 열 수 있습니다. `ai-battery wt --attach`는 기존 분할에 사용할 동작을 안내합니다.
+
+각 네이티브 Windows Codex·Claude·Gemini pane에는 첫 행을 유지하고, 실제 통합 바가 같은 탭에서 실행 중일 때만 중복 사용량 행을 접습니다. 바 종료·응답 중단 시 개별 행을 복구합니다. 분할을 접어 작업 pane 하나만 남기면 바도 종료됩니다. Terminal의 기본 pane 최소 높이 때문에 사용량 한 행 아래에 빈 한 행이 남습니다. WSL pane의 행 통합은 tmux를 사용합니다.
+
+Windows Terminal 설정 파일의 내용과 단축키를 바꾸지 않고 JSON fragment를 등록합니다. 기본 프로필의 글꼴과 색상을 따르며, 설정 파일의 수정 시각만 갱신해 Terminal이 다시 읽도록 합니다. 이전 shared-bar 작업본의 fragment는 백업 후 이관하고, 이후 사용자가 편집한 fragment는 setup/reset이 보존합니다. `ai-battery reset wt`로 등록을 해제합니다. ai-battery는 다른 pane의 입력이나 PTY 분할을 관리하지 않습니다.

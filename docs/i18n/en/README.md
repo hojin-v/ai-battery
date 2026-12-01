@@ -385,3 +385,7 @@ Claude usage display becomes available after installing the Claude Code statusLi
 - Claude statusLine provides only usage and reset times, so actual hit state is combined with 429 rate-limit logs left by Claude.
 - The HUD uses PowerShell/WinForms on Windows, a menu bar item on macOS, and GJS with a StatusNotifier panel on Linux. On WSL, it uses both `powershell.exe` and `wsl.exe`.
 - `ai-battery-run` is a PTY wrapper. Some full-screen TUIs may briefly disturb the status row because of screen-clearing escape sequences.
+
+## Windows Terminal shared bar
+
+On native Windows, setup registers **AI Battery: Attach shared status bar** in the command palette (Ctrl+Shift+P). It adds a thin native pane below the entire existing split tree. Each AI pane keeps its first row; the shared pane shows usage across the full width. Closing the bar restores individual usage rows. Run `ai-battery wt` for a new tab with a bar, or `ai-battery wt --attach` for the existing-split instructions. Remove the integration with `ai-battery reset wt`. WSL pane coordination uses tmux.

@@ -63,13 +63,20 @@ Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다
 
 Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모두 자체 statusline에 첫 행과 사용량 행을 표시합니다. `setup gemini`는 렌더링 모드를 유지하며 터미널 연동 HUD를 추가하지 않습니다. [agy 렌더링 모드](https://antigravity.google/docs/settings?tab=cli)
 
-Windows Terminal의 기존 분할에서는 각 pane에 두 행을 표시합니다. **분할 화면 전체 너비의 공통 하단 영역은 현재 제공하지 않습니다.** Windows Terminal 자체의 [하단 status bar 기능도 아직 미구현](https://github.com/microsoft/terminal/issues/3459)입니다.
+Windows Terminal에서는 **각 AI pane의 첫 행 + 전체 너비 하단의 공통 사용량 행**을 사용할 수 있습니다. `setup`이 등록한 명령 팔레트(Ctrl+Shift+P)의 **AI Battery: Attach shared status bar**를 선택하세요. 기존 분할 전체 아래에 얇은 기본 pane을 추가하며, 분할 관리는 Windows Terminal이 그대로 담당합니다. 바를 닫으면 각 pane의 사용량 행이 복구됩니다. 같은 도구를 여러 pane에서 실행해도 함께 사용할 수 있습니다.
+
+```powershell
+ai-battery wt          # 통합 바가 있는 새 탭
+ai-battery wt --attach # 기존 분할에 붙이는 방법 안내
+```
+
+Windows Terminal은 pane 높이를 최소 두 셀로 제한하므로 사용량은 한 행에, 나머지 행은 비워 표시합니다. Windows 네이티브 Codex·Claude·Gemini가 통합 대상이며, WSL pane의 중복 행은 tmux로 통합합니다.
 
 ## 운영체제별 UI
 
 | 환경 | 터미널 안 | 데스크톱 HUD |
 | --- | --- | --- |
-| Windows | 각 pane의 Codex 하단 배터리 행, Claude·Gemini 내장 statusline | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
+| Windows | 각 pane의 첫 행과 공통 하단 pane, 또는 도구별 두 행 | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
 | WSL | 터미널 하단 배터리 행·statusline, tmux 공통 행 | Windows 데스크톱에 같은 floating HUD |
 | Linux | 터미널 하단 배터리 행·statusline, tmux 공통 행 | GNOME 상단 패널과 상세 메뉴. 다른 데스크톱은 StatusNotifier 패널 |
 | macOS | 터미널 하단 배터리 행·statusline, tmux 공통 행 | 상단 메뉴바에 로고·짧은 배터리·퍼센트, 클릭하면 상세 메뉴 |
@@ -106,7 +113,9 @@ ai-battery config
 
 터미널 안에 설정창이 열립니다. **↑↓ 선택 · ←→ 순서 이동 · Space 표시/숨김 · Enter 저장 · Esc 취소**로 조작합니다. 체크된 도구만 표시되며, 미리보기에 선택한 순서와 표시 여부가 바로 반영됩니다. Enter를 누르면 TUI와 HUD에 함께 적용됩니다.
 
-Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. Windows Terminal 자체의 분할에서는 pane별 표시를 유지합니다.
+Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. Windows Terminal 기본 분할의 통합 바는 위 명령 팔레트로 추가합니다.
+
+tmux는 기존 상태줄을 유지하고 **해당 세션에서 AI가 실행 중일 때만 두 번째 행에 배터리**를 표시합니다. AI가 모두 종료되면 추가 행을 접습니다. 다른 tmux 세션이나 터미널에서 실행 중인 AI는 표시 조건에 포함하지 않습니다.
 
 ```bash
 ai-battery setup tmux
@@ -146,7 +155,7 @@ ai-battery setup
 ai-battery reset
 ```
 
-AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
+AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset wt`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
 
 패키지까지 삭제하려면 복원이 완료된 뒤 실행하세요.
 
@@ -154,6 +163,6 @@ AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다.
 npm uninstall -g ai-battery
 ```
 
-사용량은 로컬 Codex 로그와 Claude·Gemini가 마지막으로 전달한 hook 정보를 기준으로 합니다. 첫 데이터 수신 전에는 `--%`로 표시되며, 공식 사용량 화면보다 갱신이 늦을 수 있습니다.
+각 TUI·HUD는 갱신 시 같은 최신 수신 사용량을 사용하며, Windows·WSL도 사용량 데이터를 공유합니다. HUD의 기본 갱신 간격은 2초입니다. Codex는 로그의 사용량 이벤트 시각, Claude·Gemini는 전달받은 hook 정보를 기준으로 합니다. 첫 수신 전이나 리셋 후 새 데이터가 없으면 `--%`로 표시됩니다. 도구가 새 정보를 보내기 전에는 공식 사용량 화면보다 갱신이 늦을 수 있습니다.
 
 [상세 설정·플랫폼별 참고](docs/REFERENCE.md) · [릴리스·검증](docs/RELEASING.md) · [문제 제보](https://github.com/hojin-v/ai-battery/issues)

@@ -347,3 +347,7 @@ La visualización de uso de Claude está disponible después de instalar el hook
 - Claude statusLine solo proporciona uso y hora de reset, por lo que el estado real de hit se combina con los registros 429 rate-limit dejados por Claude.
 - El HUD se basa en PowerShell/WinForms en Windows y en un elemento de barra de menús en macOS. En WSL usa `powershell.exe` y `wsl.exe` juntos.
 - `ai-battery-run` es un PTY wrapper. Algunas TUI de pantalla completa pueden mover brevemente la status row debido a escape sequences que limpian la pantalla.
+
+## Barra compartida en Windows Terminal
+
+En Windows nativo, setup registra **AI Battery: Attach shared status bar** en la paleta de comandos (Ctrl+Shift+P). Añade un panel nativo estrecho debajo de toda la división existente. Cada panel de IA conserva su primera línea; el panel inferior muestra el uso a todo lo ancho. Al cerrar la barra, vuelven las líneas de uso individuales. Abre una pestaña con `ai-battery wt` o consulta las instrucciones para divisiones existentes con `ai-battery wt --attach`. Elimina la integración con `ai-battery reset wt`. Para WSL se utiliza tmux.

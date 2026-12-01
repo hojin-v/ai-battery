@@ -367,7 +367,17 @@ def tmux_status_bar_active():
     if override in ("status", "plain", "off"):
         return True
     flag = os.environ.get("AI_BATTERY_TMUX_STATUS") or os.environ.get("CLAUDEX_BATTERY_TMUX_STATUS")
-    return flag == "1"
+    try:
+        target = ["-t", os.environ["TMUX_PANE"]] if os.environ.get("TMUX_PANE") else []
+        result = subprocess.run(["tmux", "display-message", "-p", *target,
+                                 "#{AI_BATTERY_TMUX_STATUS}\t#{status}\t#{?@ai_battery_tmux_saved,1,0}\t#{?@ai_battery_tmux_paused,1,0}"],
+                                capture_output=True, text=True, timeout=1)
+        if result.returncode == 0:
+            enabled, height, managed, paused = result.stdout.strip().split("\t")
+            return enabled == "1" and paused != "1" and (height != "5" or managed == "1")
+        return flag == "1"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return flag == "1"
 
 
 def main():
