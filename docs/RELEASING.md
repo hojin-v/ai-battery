@@ -1,13 +1,13 @@
 # npm release
 
-The prepared version is **0.3.0**, following the published 0.2.0. This minor release shares native pane usage rows in Windows Terminal. Preparing or pushing this release does not publish it to npm.
+The prepared version is **0.2.1**, following the published 0.2.0. Preparing or pushing this patch does not publish it to npm.
 
-## Changes in 0.3.0
+## Fixes in 0.2.1
 
-- Keep each CLI's first status row while electing one existing pane per Windows Terminal tab to show common usage. Support mixed providers and multiple Gemini instances, separate windows and presenter takeover after exit.
-- Use read-only console ownership and session tab discovery. Keep native terminal splits, input handling and Gemini rendering preferences. Discovery failures retain the local usage row; native hooks update on their own schedule. Moving a running pane between tabs in the same window requires restarting that CLI to register the new tab.
-- Default Windows Claude to its native two-row statusline without an attached HUD or extra terminal host. Return the duplicate usage row's space in the existing Codex pane renderer.
-- Include coordinator state and helper binaries in safe reset cleanup. Add election, display-height and opt-in real Windows Terminal regressions.
+- Remove the mistaken suppression of usage rows in other Windows Terminal panes. A single chosen pane does not provide a full-width common bottom area. That requested layout remains unsupported with native splits and no external HUD or separate screen host; document the limitation accurately.
+- Default Windows Claude to its native two-row statusline without an attached HUD or extra terminal host, and recognize this configuration in diagnostics.
+- Restore Gemini settings even when agy omits documented statusline defaults while saving. Preserve actual user changes and their recovery records.
+- Keep safe cleanup for artifacts from the withdrawn pane coordinator. Make native Windows tests independent of the user's locale and home directory.
 
 ## Changes in 0.2.0
 
@@ -48,20 +48,20 @@ The active runner keeps its Python code until the next launch. Updating the CLI 
 ```text
 npm run check
 npm run smoke:linux
-mkdir -p .cache/releases/0.3.0
+mkdir -p .cache/releases/0.2.1
 npm pack --dry-run --json
-npm pack --pack-destination .cache/releases/0.3.0 --json
+npm pack --pack-destination .cache/releases/0.2.1 --json
 ```
 
 The regression suite includes real PTYs: an already-running wrapped Codex remains interactive during setup, the same Bash command cache launches it again, a fresh shell displays the usage row, and an attached tmux client displays the bar after live setup. An open wrapper reader retains its old bytes, compatibility command paths and recovery backups survive, and user Codex/shell/tmux settings are compared exactly.
 
 POSIX screen regressions replay actual output into a terminal emulator and inspect the rendered rows, cursor and scrollback. They cover repeated Korean error rows, narrow widths, wide/combining characters, control sequences, shorter replacement text, resize and keyboard input through a live PTY.
 
-Install the published 0.2.0 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.3.0 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.3.0/`.
+Install the published 0.2.0 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.2.1 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.2.1/`.
 
 The Linux GUI smoke test opens the actual popup in an isolated GNOME 50.1 Wayland session, verifies zero border width for the content and box pointer, and saves a screenshot. It also checks shared macOS SVG size, provider visibility, extension fallback/reconnect and shutdown. Native Windows/macOS runtime tests require their respective environments; platform-neutral regressions still run here.
 
-On Windows or WSL with Windows Node installed, `npm run check` also installs the source into a native Windows fixture path containing spaces, Unicode and shell metacharacters. It upgrades the old Gemini hook, runs the generated command through `cmd /c` with JSON stdin, and verifies header, usage, privacy, rendering preferences and reset. The optional agy/ConPTY check in `scripts/helpers/windows-statusline.mjs` verifies the actual inline and alternate-screen TUIs without sending a model prompt. Run `node scripts/helpers/windows-pane-sharing.mjs <package-directory>` on native Windows to test two actual agy instances in native Windows Terminal splits, separate windows, closing the presenter and switching tabs. This opt-in check opens only its own test windows and preserves saved CLI settings.
+On Windows or WSL with Windows Node installed, `npm run check` also installs the source into a native Windows fixture path containing spaces, Unicode and shell metacharacters. It upgrades the old Gemini hook, runs the generated command through `cmd /c` with JSON stdin, and verifies header, usage, privacy, rendering preferences and reset. The optional agy/ConPTY check in `scripts/helpers/windows-statusline.mjs` verifies the actual inline and alternate-screen TUIs without sending a model prompt.
 
 Inspect the tarball for runtime modules, stable bin entrypoints and required platform files. Exclude tests, logs, credentials, node_modules and `.cache`. Publish the exact tested tarball.
 
@@ -69,16 +69,16 @@ Inspect the tarball for runtime modules, stable bin entrypoints and required pla
 
 ```text
 npm whoami
-npm publish .cache/releases/0.3.0/ai-battery-0.3.0.tgz --access public --tag latest
+npm publish .cache/releases/0.2.1/ai-battery-0.2.1.tgz --access public --tag latest
 npm view ai-battery version dist-tags --json
 ```
 
-Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.3.0 is already published, increment the version and repeat verification. Tag the tested commit `v0.3.0` after publication.
+Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.2.1 is already published, increment the version and repeat verification. Tag the tested commit `v0.2.1` after publication.
 
 ## Update and enable terminal display
 
 ```text
-npm install -g ai-battery@0.3.0
+npm install -g ai-battery@0.2.1
 ai-battery setup
 ai-battery setup tmux
 tmux

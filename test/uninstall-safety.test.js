@@ -40,6 +40,18 @@ function fixture(t) {
   return { root, home, state, data, codex, claude, env, write, clean, run };
 }
 
+test("reset cleanup removes withdrawn pane coordinator artifacts and preserves other files", t => {
+  const f = fixture(t);
+  const helper = f.write(path.join(f.data, "bin", "pane-context-0123456789abcdef.exe"), "old helper");
+  const cache = f.write(path.join(f.data, "pane-sharing", `context-${"a".repeat(24)}.json`), "{}");
+  const owner = f.write(path.join(f.data, "pane-sharing", "123", `tab-${"b".repeat(16)}`, "owner.json"), "{}");
+  const personal = f.write(path.join(f.data, "pane-sharing", "personal.json"), "keep");
+  const cleaned = f.clean([f.data]);
+  assert.deepEqual(cleaned.errors, []);
+  for (const file of [helper, cache, owner]) assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.readFileSync(personal, "utf8"), "keep");
+});
+
 test("--no-wrap-codex configures the first row while preserving commands, sessions and shell files", (t) => {
   const f = fixture(t);
   const original = f.write(path.join(f.root, "original", process.platform === "win32" ? "codex.cmd" : "codex"), "original Codex launcher\n");

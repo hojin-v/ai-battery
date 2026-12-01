@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { isDeepStrictEqual } from "node:util";
 
 assert.equal(process.platform, "win32");
 const source = process.argv[2] || fileURLToPath(new URL("../..", import.meta.url));
@@ -82,7 +83,14 @@ async function checkAgyScreens(statusLine) {
       terminal.dispose();
     }
   }
-  assert.equal(fs.readFileSync(nativeSettings, "utf8"), originalSettings, "Session rendering overrides changed persistent settings");
+  const normalizeSettings = text => {
+    const value = JSON.parse(text);
+    if (value.statusLine && typeof value.statusLine === "object") value.statusLine = {
+      type: "command", padding: 0, enabled: true, stack_with_default: false, ...value.statusLine
+    };
+    return value;
+  };
+  assert.ok(isDeepStrictEqual(normalizeSettings(fs.readFileSync(nativeSettings, "utf8")), normalizeSettings(originalSettings)), "Session rendering overrides changed persistent settings");
   return modes;
 }
 

@@ -1356,7 +1356,6 @@ test("Windows Claude setup uses its native statusline without installing a HUD h
   const result = JSON.parse(setup.stdout);
   assert.equal(result.claude.launcher, undefined);
   assert.equal(fs.existsSync(path.join(dataDir, "bin", "rowpty.exe")), false);
-  assert.ok(fs.readdirSync(path.join(dataDir, "bin")).some(name => /^pane-context-[a-f0-9]{16}\.exe$/.test(name)));
   assert.doesNotMatch(result.claude.command, /--attach-hud/);
   const doctor = spawnNode([CLI_PATH, "doctor", "--json"], {
     encoding: "utf8",
