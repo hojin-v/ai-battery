@@ -46,7 +46,13 @@ Claude 설정은 `~/.claude/settings.json`, agy 설정은 `~/.gemini/antigravity
 
 Windows Codex는 기본적으로 터미널 화면과 배터리 행을 합성합니다. 대체 레이아웃은 `AI_BATTERY_WIN_LAYOUT=fullscreen`, `hud`, `plain`, `tui` 등으로 선택할 수 있습니다. 의존성이 준비되지 않으면 native HUD로 전환합니다.
 
+기본 `auto`·`composite`는 Codex에 터미널 높이에서 한 행을 뺀 PTY를 제공하고 마지막 행에 배터리를 합성합니다. Codex의 내장 첫 행은 `status_line` 설정으로 별도 표시합니다. 기존 AI Battery의 `--layout fullscreen` 이름은 native HUD 경로를 가리키며 Codex 자체의 전체 화면 기능과는 별개입니다.
+
 Windows HUD는 PowerShell/WinForms를 사용합니다. `-Mode floating`, `-Mode statusline`, `-Mode tray`를 지원하고, `--dock-console --dock-position bottom` 또는 `tabs`로 터미널에 붙일 수 있습니다. 위치는 드래그 후 저장됩니다. `--backdrop`은 글자 뒤 배경을 켭니다.
+
+Gemini(agy)는 [자체 statusline hook](https://antigravity.google/docs/cli/statusline)으로 입력창 아래에 첫 행과 사용량 행을 표시합니다. [Rendering Mode](https://antigravity.google/docs/settings?tab=cli)의 `altScreenMode: "default"`는 대화를 인라인으로, `"always"`는 전체 TUI를 대체 화면에 표시하며 두 모드에서 같은 hook을 사용합니다. setup은 이 설정을 변경하지 않습니다. Gemini에는 터미널 합성 wrapper나 연동 HUD를 추가하지 않습니다.
+
+Windows Gemini hook의 경로 오류는 수정된 설치본에서 `ai-battery setup gemini`로 다시 등록하면 해결됩니다. 공백·한글이 있는 설치 경로도 지원합니다. agy가 연속 오류로 hook을 비활성화했다면 재시작하거나 `/statusline enable`을 실행하세요.
 
 WSL의 터미널 연동은 Python 3를 사용하고 HUD는 `powershell.exe`로 Windows 데스크톱에 표시합니다. Windows와 WSL의 Codex 세션과 `/resume` 저장소는 서로 독립적입니다. 계정 공통 사용량만 공유하므로 경로를 합치기 위해 `CODEX_HOME`을 변경할 필요가 없습니다.
 

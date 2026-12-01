@@ -65,6 +65,8 @@ Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다
 ai-battery setup claude --usage-row
 ```
 
+Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모두 자체 statusline에 첫 행과 사용량 행을 표시합니다. `setup gemini`는 렌더링 모드를 유지하며 터미널 연동 HUD를 추가하지 않습니다. [agy 렌더링 모드](https://antigravity.google/docs/settings?tab=cli)
+
 ## 운영체제별 UI
 
 | 환경 | 터미널 안 | 데스크톱 HUD |
