@@ -79,6 +79,8 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       .filter((line) => /^  (setup|hud|config|reset|doctor)\s/.test(line))
       .map((line) => line.trim().split(/\s{2,}/)[0]);
     assert.deepEqual(commands.slice(0, 3), ["setup", "hud", "config"]);
+    assert.match(result.stdout, /^  split\s+/m);
+    assert.doesNotMatch(result.stdout, /^  (wt|split-bar)\s+/m);
     assert.doesNotMatch(result.stdout, /^  show\s/m);
     assert.match(result.stdout, /reset\s+.+/);
     assert.doesNotMatch(result.stdout, /reset settings/);
@@ -102,6 +104,7 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
     const f = fixture(t, { LANGUAGE: language });
     for (const [command, detail] of [
       ["--watch", "--bar-width"], ["setup", "--wrap-codex"], ["reset", "npm uninstall -g ai-battery"],
+      ["split", "manual"], ["bar", "--interval"],
       ["doctor", "--json"], ["hud", "autostart"], ["on", "codex|claude|gemini|all"], ["off", "codex|claude|gemini|all"],
       ["capture-claude", "--no-header"], ["teardown", "npm uninstall -g ai-battery"],
       ["uninstall", "npm uninstall -g ai-battery"], ["install-claude-statusline", "--force"],
@@ -113,16 +116,20 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       assert.ok(result.stdout.includes(detail), command);
       assert.equal(result.stderr, "");
       if (command === "reset") {
-        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|wt\|all\]/);
+        assert.match(result.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|split\|all\]/);
       }
       if (command === "setup") {
-        assert.match(result.stdout, /setup \[codex\|claude\|gemini\|tmux\|wt\|all\]/);
+        assert.match(result.stdout, /setup \[codex\|claude\|gemini\|tmux\|split\|all\]/);
         assert.ok(result.stdout.includes(language === "ko" ? "Codex 내장 첫 행" : "Codex's built-in first row"));
         assert.match(result.stdout, /antigravity, agy/);
         assert.doesNotMatch(result.stdout, /--configure-codex-statusline/);
         assert.doesNotMatch(result.stdout, /ai-battery-run/);
         assert.match(result.stdout, /ai-battery setup tmux/);
         assert.doesNotMatch(result.stdout, /ai-battery setup claude/);
+      }
+      if (command === "split") {
+        assert.match(result.stdout, /split \[status\|on\|manual\|off\|bottom\|top\|left\|right\]/);
+        assert.doesNotMatch(result.stdout, /\bopen\b|--attach|ai-battery wt|split-bar/);
       }
       if (command === "--watch" || command === "capture-claude") {
         assert.doesNotMatch(result.stdout, /--menu-bar|--menu-detail-image|--hud-state/);
@@ -151,6 +158,18 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       [["reset", "everything"], "ai-battery reset --help"],
       [["reset", "settings", "config"], "ai-battery reset --help"],
       [["reset", "settings", "wat"], "ai-battery reset --help"], [["off", "hud"], "ai-battery off --help"],
+      [["off", "split"], "ai-battery off --help"],
+      [["wt"], "ai-battery --help"],
+      [["split-bar"], "ai-battery --help"],
+      [["setup", "wt"], "ai-battery setup --help"],
+      [["setup", "split-bar"], "ai-battery setup --help"],
+      [["reset", "wt"], "ai-battery reset --help"],
+      [["reset", "split-bar"], "ai-battery reset --help"],
+      [["split", "wat"], "ai-battery split --help"],
+      [["split", "open"], "ai-battery split --help"],
+      [["split", "attach"], "ai-battery split --help"],
+      [["split", "--attach"], "ai-battery split --help"],
+      [["split", "on", "off"], "ai-battery split --help"],
       [["hud", "wat"], "ai-battery hud --help"]
     ]) {
       const result = f.run(args);

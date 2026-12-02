@@ -173,7 +173,7 @@ function Format-Parts($Result, [string]$Name) {
     $resetValue = "$resetWindow $(Get-ResetClock $Result.primary)".PadRight(8)
     $resetText = $resetValue
   }
-  if ($Result.secondary) {
+  if ($Result.secondary -and $null -ne $Result.secondary.remainingPercent) {
     $weekWindow = Get-WindowText $Result.secondary.windowMinutes
     # Space plus a thin space (U+2009): a single space reads slightly tighter
     # here than the "5h <time>" gap because the digits hug their left edge,
@@ -221,7 +221,7 @@ function Copy-MissingProperty($Target, $Source, [string]$Name) {
 function Merge-HudSnapshot($Snapshot, $CachedSnapshot) {
   # The CLI already selects the newest shared provider data. Do not mix a
   # previous quota or weekly bucket back into that authoritative snapshot.
-  if (-not $Snapshot -or -not $Snapshot.results) { return $CachedSnapshot }
+  if (-not $Snapshot -or $null -eq $Snapshot.results) { return $CachedSnapshot }
   return $Snapshot
 }
 
@@ -279,6 +279,7 @@ function Get-ProviderLabel([string]$Provider) {
 
 function Get-Texts {
   $cachedSnapshot = Read-HudSnapshot
+  $shouldWriteSnapshot = $true
   if ($script:initialHudSnapshot) {
     $snapshot = Merge-HudSnapshot $script:initialHudSnapshot $cachedSnapshot
     $script:initialHudSnapshot = $null
@@ -288,12 +289,15 @@ function Get-Texts {
     } catch {
       if ($cachedSnapshot) {
         $snapshot = Get-CurrentHudSnapshot $cachedSnapshot
+        $shouldWriteSnapshot = $false
       } else {
         throw
       }
     }
   }
-  Write-HudSnapshot $snapshot
+  if ($shouldWriteSnapshot) {
+    Write-HudSnapshot $snapshot
+  }
   return ConvertTo-HudTexts $snapshot
 }
 

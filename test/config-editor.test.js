@@ -155,3 +155,58 @@ test("config keeps its controls on one line when the terminal height changes", a
     assert.equal(hints.length, 1, `height ${rows}`);
   }
 });
+
+test("editDisplayConfig sets orderChanged=false when only toggling visibility", async () => {
+  const input = new PassThrough();
+  input.isTTY = true;
+  input.setRawMode = value => { input.isRaw = value; };
+  const output = new PassThrough();
+  Object.assign(output, { columns: 80, rows: 24 });
+  const promise = editDisplayConfig({
+    providerOrder: ["codex", "claude", "antigravity"],
+    providers: { codex: true, claude: true, antigravity: true }
+  }, { input, output, language: "en", color: false });
+  input.emit("keypress", " ", { name: "space" });
+  input.emit("keypress", "\r", { name: "return" });
+  const result = await promise;
+  assert.equal(result.orderChanged, false);
+  assert.equal(result.barPositionChanged, false);
+  assert.equal(result.barPosition, "bottom");
+  assert.deepEqual(result.providerChanges, { codex: false });
+  input.destroy();
+  output.destroy();
+});
+
+test("editDisplayConfig switches to bar position section via Tab and saves updated position", async t => {
+  const editor = await editorTerminal(t, "ko");
+  assert.match(editor.lines().join("\n"), /▸ 표시 도구·순서 │ 상태바 위치/);
+
+  editor.input.emit("keypress", "\t", { name: "tab" });
+  await editor.flush();
+  const posScreen = editor.lines().join("\n");
+  assert.match(posScreen, /표시 도구·순서 │ ▸ 상태바 위치/);
+  assert.match(posScreen, /\[x\] 하단 \(bottom\)/);
+  assert.doesNotMatch(posScreen, /미리보기/);
+  assert.doesNotMatch(posScreen, /72%/);
+  assert.match(posScreen, /↑↓ 선택 · Enter 저장 · Esc 취소 · Tab 전환/);
+
+  editor.input.emit("keypress", "", { name: "down" });
+  await editor.flush();
+  assert.match(editor.lines().join("\n"), /\[x\] 상단 \(top\)/);
+
+  editor.input.emit("keypress", "", { name: "down" });
+  await editor.flush();
+  const leftScreen = editor.lines().join("\n");
+  assert.match(leftScreen, /\[x\] 좌측 \(left\)/);
+  assert.match(leftScreen, /↑↓ 선택 · Enter 저장 · Esc 취소 · Tab 전환/);
+  assert.match(leftScreen, /┌─────┬/);
+  assert.match(leftScreen, /AGY/);
+  assert.doesNotMatch(leftScreen, /\[AGY\]/);
+  assert.match(leftScreen, /50%/);
+
+  editor.input.emit("keypress", "\r", { name: "return" });
+  const result = await editor.done;
+  assert.equal(result.orderChanged, false);
+  assert.equal(result.barPositionChanged, true);
+  assert.equal(result.barPosition, "left");
+});

@@ -95,4 +95,4 @@ macOS는 시스템 메뉴바에 로고·배터리·퍼센트를 표시하고, �
 
 자동 트리거는 사용하지 않는 F24~F21 키 하나를 Terminal 설정에 연결하고, 포그라운드 창·현재 탭·분할 수·수정키 상태를 재확인한 뒤 호출합니다. setup은 JSONC 주석·다른 설정을 보존하고 복구 기록을 저장합니다. reset은 추가한 키만 제거하며 사용자가 편집한 항목은 보존합니다. 모든 후보 키가 사용 중이면 기존 키를 덮어쓰지 않고 자동 설정 미적용을 안내합니다.
 
-수동 표시도 가능합니다: Ctrl+Shift+P → **AI Battery: Attach shared status bar**. `ai-battery wt`는 바가 있는 새 탭, `wt --attach`는 수동 부착 방법 안내입니다. `AI_BATTERY_WT_AUTO_ATTACH=0`은 자동 생성만 해제하고, `AI_BATTERY_WT_BAR=0`은 pane 통합을 해제합니다. `ai-battery reset wt`로 등록을 복원합니다. Terminal 최소 pane 높이에 따라 사용량 한 행 아래에 빈 한 행이 남습니다.
+수동 표시도 가능합니다: Ctrl+Shift+P → **AI Battery: Attach shared status bar**. `ai-battery split on|manual|off|status`로 자동/수동/해제 모드를 제어하며, `AI_BATTERY_WT_AUTO_ATTACH=0`은 자동 생성만 해제하고 `AI_BATTERY_WT_BAR=0`은 pane 통합을 해제합니다. `ai-battery reset split`로 등록을 복원합니다. Terminal 최소 pane 높이에 따라 사용량 한 행 아래에 빈 한 행이 남습니다.

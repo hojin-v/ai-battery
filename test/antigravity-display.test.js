@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +15,8 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = { ...process.env, HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, ".codex"),
     AI_BATTERY_STATE_DIR: path.join(root, "state"), AI_BATTERY_DATA_DIR: path.join(root, "data"),
-    AI_BATTERY_COLUMNS: "200", AI_BATTERY_NO_UPDATE_CHECK: "1", AI_BATTERY_TMUX_STATUS: "", AI_BATTERY_TMUX: "row" };
+    AI_BATTERY_COLUMNS: "200", AI_BATTERY_NO_UPDATE_CHECK: "1", AI_BATTERY_TMUX_STATUS: "", AI_BATTERY_TMUX: "row",
+    AI_BATTERY_EXTERNAL_BAR: "", AI_BATTERY_WRAPPED_CLI: "" };
   const run = (args, input) => spawnSync(process.execPath, [CLI, ...args], { env, input: input && JSON.stringify(input), encoding: "utf8", timeout: 10000 });
   const settings = path.join(root, ".gemini", "antigravity-cli", "settings.json");
   const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
@@ -250,7 +251,15 @@ test("common header reports committed branch changes, current directory and inli
   git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
   assert.equal(branchChanges(f.root), "+0 -0", "verified remote HEAD takes precedence over stale local main");
   git(["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
-  const header = claudeHeader({ ...payload(), workspace: { current_dir: f.root, project_dir: "/wrong" } }, { style: "plain", leftPadding: 0 });
+  const prevColumns = process.env.AI_BATTERY_COLUMNS;
+  process.env.AI_BATTERY_COLUMNS = "200";
+  let header;
+  try {
+    header = claudeHeader({ ...payload(), workspace: { current_dir: f.root, project_dir: "/wrong" } }, { style: "plain", leftPadding: 0 });
+  } finally {
+    if (prevColumns === undefined) delete process.env.AI_BATTERY_COLUMNS;
+    else process.env.AI_BATTERY_COLUMNS = prevColumns;
+  }
   assert.match(header, /Gemini Pro high · .* · feature · \+2 -1 · 83% context left$/);
   assert.doesNotMatch(header, / {2,}/);
   assert.equal(branchChanges(path.join(f.root, "missing")), null);
@@ -262,4 +271,118 @@ test("process scanner recognizes agy without matching lookalikes or capture hook
   assert.equal(commandMatchesProvider('"C:\\Program Files\\Antigravity\\agy.exe"', "antigravity"), true);
   assert.equal(commandMatchesProvider("node /tmp/ai-battery.js capture-antigravity", "antigravity"), false);
   assert.equal(commandMatchesProvider("/usr/bin/agy-fake", "antigravity"), false);
+});
+
+function spawnAsync(args, env, input) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", status => resolve({ status, stdout, stderr }));
+    if (input !== undefined) child.stdin.write(typeof input === "string" ? input : JSON.stringify(input));
+    child.stdin.end();
+  });
+}
+
+test("shared display-config syncs order/visibility across environments without leaking recovery records and survives concurrent writes", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-shared-display-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const shared = path.join(root, "shared");
+  const envFor = (side) => ({
+    ...process.env,
+    HOME: path.join(root, side, "home"),
+    USERPROFILE: path.join(root, side, "home"),
+    CODEX_HOME: path.join(root, side, "codex"),
+    AI_BATTERY_STATE_DIR: path.join(root, side, "state"),
+    AI_BATTERY_DATA_DIR: path.join(root, side, "data"),
+    AI_BATTERY_SHARED_USAGE_STATE_DIR: shared,
+    AI_BATTERY_NO_UPDATE_CHECK: "1",
+    AI_BATTERY_TMUX: "row",
+    AI_BATTERY_TMUX_STATUS: "",
+    TMUX: ""
+  });
+  const winEnv = envFor("windows");
+  const wslEnv = envFor("wsl");
+  fs.mkdirSync(winEnv.AI_BATTERY_STATE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(winEnv.AI_BATTERY_STATE_DIR, "config.json"), JSON.stringify({
+    version: 1,
+    providers: { codex: true, claude: true, antigravity: true },
+    providerOrder: ["codex", "claude", "antigravity"],
+    codexWrapper: { wrapperPath: "C:\\win\\codex.cmd" }
+  }));
+
+  // Concurrent field updates across Windows and WSL must merge both fields without clobbering.
+  const [orderRes, offRes] = await Promise.all([
+    spawnAsync(["config", "--provider-order", "gemini,claude,codex", "--json"], winEnv),
+    spawnAsync(["off", "codex", "--json"], wslEnv)
+  ]);
+  assert.equal(orderRes.status, 0, orderRes.stderr);
+  assert.equal(offRes.status, 0, offRes.stderr);
+
+  const displayFile = path.join(shared, "display-config.json");
+  const sharedDisplay = JSON.parse(fs.readFileSync(displayFile, "utf8"));
+  assert.deepEqual(sharedDisplay.providerOrder, ["antigravity", "claude", "codex"]);
+  assert.equal(sharedDisplay.providers.codex, false);
+  assert.equal(sharedDisplay.codexWrapper, undefined);
+
+  // WSL doctor sees shared visibility for Gemini and exposes displayConfigPath.
+  const offGem = spawnSync(process.execPath, [CLI, "off", "gemini", "--json"], { env: winEnv, encoding: "utf8", timeout: 10000 });
+  assert.equal(offGem.status, 0, offGem.stderr);
+  const wslDoctor = JSON.parse(spawnSync(process.execPath, [CLI, "doctor", "--json"], { env: wslEnv, encoding: "utf8", timeout: 10000 }).stdout);
+  assert.equal(wslDoctor.aiBattery.displayConfigPath, displayFile);
+  assert.equal(wslDoctor.antigravity.providerEnabled, false);
+  assert.equal(wslDoctor.codex.providerEnabled, false);
+  assert.equal(wslDoctor.claude.providerEnabled, true);
+
+  // Local Windows config preserved its recovery record.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(winEnv.AI_BATTERY_STATE_DIR, "config.json"), "utf8")).codexWrapper.wrapperPath, "C:\\win\\codex.cmd");
+
+  // Corrupt or foreign display-config.json aborts writes and preserves the file.
+  fs.writeFileSync(displayFile, '{"foreign":true}');
+  const blocked = spawnSync(process.execPath, [CLI, "on", "codex"], { env: wslEnv, encoding: "utf8", timeout: 10000 });
+  assert.equal(blocked.status, 1);
+  assert.equal(fs.readFileSync(displayFile, "utf8"), '{"foreign":true}');
+});
+
+test("concurrent capture-claude writes serialize canonical merge and empty hidden capture emits no blank line", async t => {
+  const f = fixture(t);
+  const shared = path.join(f.root, "shared");
+  const env = { ...f.env, AI_BATTERY_SHARED_USAGE_STATE_DIR: shared };
+  const resetAt = Math.floor(Date.now() / 1000) + 7200;
+  const makePayload = (sessionId, usedPercent) => ({
+    session_id: sessionId,
+    model: { id: "claude-sonnet" },
+    rate_limits: {
+      five_hour: { used_percentage: usedPercent, resets_at: resetAt },
+      seven_day: { used_percentage: usedPercent, resets_at: resetAt + 86400 * 5 }
+    }
+  });
+  const runs = await Promise.all([
+    spawnAsync(["capture-claude", "--silent"], env, makePayload("sess-a", 20)),
+    spawnAsync(["capture-claude", "--silent"], env, makePayload("sess-b", 70)),
+    spawnAsync(["capture-claude", "--silent"], env, makePayload("sess-c", 35))
+  ]);
+  for (const res of runs) assert.equal(res.status, 0, res.stderr);
+  const globalCache = JSON.parse(fs.readFileSync(path.join(shared, "claude-statusline.json"), "utf8"));
+  assert.equal(globalCache.rateLimits.fiveHour.used_percentage, 70);
+  const sessionB = JSON.parse(fs.readFileSync(path.join(shared, "claude-statusline-sessions", "sess-b.json"), "utf8"));
+  assert.equal(sessionB.rateLimits.fiveHour.used_percentage, 70);
+
+  // Reading with a null capturedAt never breaks sorting via NaN.
+  globalCache.capturedAt = null;
+  fs.writeFileSync(path.join(shared, "claude-statusline.json"), JSON.stringify(globalCache));
+  const read = spawnSync(process.execPath, [CLI, "--provider", "claude", "--json"], { env, encoding: "utf8", timeout: 10000 });
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(JSON.parse(read.stdout).results[0].percentRemaining, 30);
+
+  // Hiding all providers with --no-header emits nothing (no stray padded blank line).
+  assert.equal(spawnSync(process.execPath, [CLI, "off", "all"], { env, encoding: "utf8", timeout: 10000 }).status, 0);
+  const silentRow = spawnSync(process.execPath, [CLI, "capture-claude", "--no-header", "--left-padding", "1"], {
+    env, input: JSON.stringify(makePayload("sess-d", 70)), encoding: "utf8", timeout: 10000
+  });
+  assert.equal(silentRow.status, 0, silentRow.stderr);
+  assert.equal(silentRow.stdout, "");
 });

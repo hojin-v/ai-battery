@@ -102,6 +102,8 @@ internal static class PaneContext
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr handle, out uint exitCode);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
@@ -109,6 +111,8 @@ internal static class PaneContext
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
 
     private static int ConsoleViewportColumns()
     {
@@ -146,26 +150,110 @@ internal static class PaneContext
         }
     }
 
+    private static bool TryFocusedPaneBounds(IntPtr window, out int paneLeft, out int paneTop, out int paneRight, out int paneBottom)
+    {
+        paneLeft = 0; paneTop = 0; paneRight = 0; paneBottom = 0;
+        try
+        {
+            var root = AutomationElement.FromHandle(window);
+            var rootRect = root.Current.BoundingRectangle;
+            if (rootRect.IsEmpty || rootRect.Width <= 0 || rootRect.Height <= 0) return false;
+            var panes = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+            if (panes == null || panes.Count == 0) return false;
+
+            AutomationElement target = null;
+            if (panes.Count == 1)
+            {
+                target = panes[0];
+            }
+            else if (GetForegroundWindow() == window)
+            {
+                foreach (AutomationElement pane in panes)
+                {
+                    try
+                    {
+                        if (pane.Current.HasKeyboardFocus)
+                        {
+                            target = pane;
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+                if (target == null)
+                {
+                    try
+                    {
+                        var focused = AutomationElement.FocusedElement;
+                        if (focused != null)
+                        {
+                            var fRect = focused.Current.BoundingRectangle;
+                            if (!fRect.IsEmpty)
+                            {
+                                double cx = fRect.Left + (fRect.Width / 2.0);
+                                double cy = fRect.Top + (fRect.Height / 2.0);
+                                foreach (AutomationElement pane in panes)
+                                {
+                                    try
+                                    {
+                                        var pRect = pane.Current.BoundingRectangle;
+                                        if (!pRect.IsEmpty && cx >= pRect.Left && cx <= pRect.Right && cy >= pRect.Top && cy <= pRect.Bottom)
+                                        {
+                                            target = pane;
+                                            break;
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            if (target == null) return false;
+            var rect = target.Current.BoundingRectangle;
+            if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0) return false;
+            paneLeft = (int)Math.Round(rect.Left - rootRect.Left);
+            paneTop = (int)Math.Round(rect.Top - rootRect.Top);
+            paneRight = (int)Math.Round(rect.Right - rootRect.Left);
+            paneBottom = (int)Math.Round(rect.Bottom - rootRect.Top);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string SelectedTab(IntPtr window)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            var root = AutomationElement.FromHandle(window);
-            var tabs = root.FindAll(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-            string firstTab = "";
-            int count = 0;
-            foreach (AutomationElement tab in tabs)
+            try
             {
-                count++;
-                var rid = string.Join("-", Array.ConvertAll(tab.GetRuntimeId(), value => value.ToString()));
-                if (count == 1) firstTab = rid;
-                object pattern;
-                if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) &&
-                    ((SelectionItemPattern)pattern).Current.IsSelected)
-                    return rid;
+                var root = AutomationElement.FromHandle(window);
+                var tabs = root.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                string firstTab = "";
+                int count = 0;
+                foreach (AutomationElement tab in tabs)
+                {
+                    count++;
+                    var rid = string.Join("-", Array.ConvertAll(tab.GetRuntimeId(), value => value.ToString()));
+                    if (count == 1) firstTab = rid;
+                    object pattern;
+                    if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) &&
+                        ((SelectionItemPattern)pattern).Current.IsSelected)
+                        return rid;
+                }
+                if (count == 1 && firstTab.Length > 0) return firstTab;
+                // When WT hides the tab strip (alwaysShowTabs: false, Focus Mode, Fullscreen),
+                // there is exactly one tab with 0 TabItem UIA elements.
+                if (count == 0 && ActiveTabPaneCount(window) >= 1) return "single-tab";
             }
-            if (count == 1 && firstTab.Length > 0) return firstTab;
+            catch { }
             if (attempt == 0) Thread.Sleep(30);
         }
         return "";
@@ -181,25 +269,188 @@ internal static class PaneContext
         return false;
     }
 
-    private static string TriggerAttach(long windowHandle, string expectedTab, ushort vk)
+    private static string RuntimeIdString(AutomationElement element)
+    {
+        if (element == null) return "";
+        try
+        {
+            var rid = element.GetRuntimeId();
+            if (rid == null || rid.Length == 0) return "";
+            return string.Join("-", Array.ConvertAll(rid, value => value.ToString()));
+        }
+        catch { return ""; }
+    }
+
+    private static AutomationElement FindFocusedPane(AutomationElement root, AutomationElementCollection panes)
+    {
+        if (panes == null || panes.Count == 0) return null;
+        foreach (AutomationElement pane in panes)
+        {
+            try
+            {
+                if (pane.Current.HasKeyboardFocus) return pane;
+            }
+            catch { }
+        }
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            if (focused != null)
+            {
+                var fRect = focused.Current.BoundingRectangle;
+                if (!fRect.IsEmpty)
+                {
+                    double cx = fRect.Left + (fRect.Width / 2.0);
+                    double cy = fRect.Top + (fRect.Height / 2.0);
+                    foreach (AutomationElement pane in panes)
+                    {
+                        try
+                        {
+                            var pRect = pane.Current.BoundingRectangle;
+                            if (!pRect.IsEmpty && cx >= pRect.Left && cx <= pRect.Right && cy >= pRect.Top && cy <= pRect.Bottom)
+                                return pane;
+                        }
+                        catch { }
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static string RestoreFocusAfterExit(long windowHandle, string expectedTab, uint barPid)
     {
         var target = new IntPtr(windowHandle);
-        if (target == IntPtr.Zero || !IsWindowVisible(target)) return "{\"triggered\":false,\"reason\":\"not-visible\"}";
-        if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"not-foreground\"}";
-        if (!string.IsNullOrEmpty(expectedTab))
+        if (target == IntPtr.Zero || !IsWindowVisible(target)) return "{\"restored\":false,\"reason\":\"not-visible\"}";
+        if (GetForegroundWindow() != target) return "{\"restored\":false,\"reason\":\"not-foreground\"}";
+        if (!string.IsNullOrEmpty(expectedTab) && SelectedTab(target) != expectedTab)
+            return "{\"restored\":false,\"reason\":\"tab-mismatch\"}";
+
+        string savedRid = "";
+        double savedCx = 0, savedCy = 0;
+        bool hasSaved = false;
+        int initialPaneCount = 0;
+        try
         {
-            var selected = SelectedTab(target);
-            if (selected != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-mismatch\"}";
+            var root = AutomationElement.FromHandle(target);
+            var panes = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+            initialPaneCount = panes != null ? panes.Count : 0;
+            var focused = FindFocusedPane(root, panes);
+            if (focused != null)
+            {
+                savedRid = RuntimeIdString(focused);
+                var r = focused.Current.BoundingRectangle;
+                if (!r.IsEmpty)
+                {
+                    savedCx = r.Left + (r.Width / 2.0);
+                    savedCy = r.Top + (r.Height / 2.0);
+                    hasSaved = true;
+                }
+            }
         }
-        // Never auto-attach on a single unsplit pane.
-        if (ActiveTabPaneCount(target) < 2) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        catch { }
+
+        // Wait for the bar process to finish exiting AND for WT to remove the bar pane
+        // from the UIA tree before checking/restoring focus (4-pane grids can take ~300ms).
+        if (barPid > 0)
+        {
+            for (int i = 0; i < 40 && IsWin32PidAlive(barPid); i++) Thread.Sleep(25);
+        }
+        if (initialPaneCount >= 2)
+        {
+            for (int i = 0; i < 24 && ActiveTabPaneCount(target) >= initialPaneCount; i++) Thread.Sleep(40);
+        }
+        Thread.Sleep(120);
+
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (GetForegroundWindow() != target) return "{\"restored\":false,\"reason\":\"focus-changed\"}";
+            if (!string.IsNullOrEmpty(expectedTab) && SelectedTab(target) != expectedTab)
+                return "{\"restored\":false,\"reason\":\"tab-changed\"}";
+            try
+            {
+                var root = AutomationElement.FromHandle(target);
+                var panes = root.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+                if (panes == null || panes.Count == 0) return "{\"restored\":false,\"reason\":\"no-panes\"}";
+
+                AutomationElement desired = null;
+                if (!string.IsNullOrEmpty(savedRid))
+                {
+                    foreach (AutomationElement pane in panes)
+                    {
+                        if (RuntimeIdString(pane) == savedRid) { desired = pane; break; }
+                    }
+                }
+                if (desired == null && hasSaved)
+                {
+                    double bestDist = double.MaxValue;
+                    foreach (AutomationElement pane in panes)
+                    {
+                        try
+                        {
+                            var r = pane.Current.BoundingRectangle;
+                            if (r.IsEmpty) continue;
+                            double dx = (r.Left + (r.Width / 2.0)) - savedCx;
+                            double dy = (r.Top + (r.Height / 2.0)) - savedCy;
+                            double dist = (dx * dx) + (dy * dy);
+                            if (dist < bestDist) { bestDist = dist; desired = pane; }
+                        }
+                        catch { }
+                    }
+                }
+                if (desired == null) desired = panes[0];
+
+                var currentFocused = FindFocusedPane(root, panes);
+                if (currentFocused != null && RuntimeIdString(currentFocused) == RuntimeIdString(desired))
+                {
+                    return "{\"restored\":true,\"alreadyFocused\":true}";
+                }
+                desired.SetFocus();
+                Thread.Sleep(70);
+                var afterFocused = FindFocusedPane(root, panes);
+                if (afterFocused != null) return "{\"restored\":true}";
+            }
+            catch { }
+            Thread.Sleep(100);
+        }
+        return "{\"restored\":false,\"reason\":\"setfocus-failed\"}";
+    }
+
+    private static string TriggerAttach(long windowHandle, string expectedTab, ushort vk, int minPanes, int delayMs)
+    {
+        if (string.IsNullOrEmpty(expectedTab)) return "{\"triggered\":false,\"reason\":\"missing-tab\"}";
+        var target = new IntPtr(windowHandle);
+        if (target == IntPtr.Zero || !IsWindowVisible(target)) return "{\"triggered\":false,\"reason\":\"not-visible\"}";
+        if (delayMs > 0)
+        {
+            Thread.Sleep(delayMs > 1500 ? 1500 : delayMs);
+        }
+        if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"not-foreground\"}";
+        if (SelectedTab(target) != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-mismatch\"}";
+        int requiredPanes = minPanes < 1 ? 1 : minPanes;
+        if (ActiveTabPaneCount(target) < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
         // Wait briefly if user is holding Ctrl/Alt/Shift/Win so bare F24 never interferes.
         for (int i = 0; i < 12 && AnyModifierHeld(); i++) Thread.Sleep(25);
         if (AnyModifierHeld()) return "{\"triggered\":false,\"reason\":\"modifier-held\"}";
         if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"focus-changed\"}";
 
         if (SelectedTab(target) != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-changed\"}";
-        if (ActiveTabPaneCount(target) < 2) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        if (ActiveTabPaneCount(target) < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        try
+        {
+            var root = AutomationElement.FromHandle(target);
+            var panes = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+            if (panes != null && panes.Count > 0 && FindFocusedPane(root, panes) == null)
+            {
+                panes[0].SetFocus();
+                Thread.Sleep(50);
+            }
+        }
+        catch { }
         const uint INPUT_KEYBOARD = 1;
         const uint KEYEVENTF_KEYUP = 0x0002;
         var inputs = new Input[2];
@@ -248,13 +499,13 @@ internal static class PaneContext
             ancestors.Add(current);
             var name = Path.GetFileNameWithoutExtension(entry.Name).ToLowerInvariant();
             if (namedMatch == 0 && (
-                (provider == "antigravity" && name == "agy") ||
+                (provider == "antigravity" && (name == "agy" || name == "gemini")) ||
                 (provider == "claude" && (name == "claude" || name == "claude-code")) ||
                 (provider == "codex" && name == "codex")))
             {
                 namedMatch = current;
             }
-            if (provider == "claude" && depth > 0 && name == "node")
+            if (nodeAncestor == 0 && (provider == "claude" || provider == "antigravity") && depth > 0 && name == "node")
             {
                 nodeAncestor = current;
             }
@@ -286,8 +537,10 @@ internal static class PaneContext
         if (terminalPid == 0) return false;
         try
         {
-            var terminal = Process.GetProcessById((int)terminalPid).ProcessName;
-            return terminal.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase);
+            using (var proc = Process.GetProcessById((int)terminalPid))
+            {
+                return proc.ProcessName.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase);
+            }
         }
         catch
         {
@@ -295,9 +548,59 @@ internal static class PaneContext
         }
     }
 
+    private static bool IsWin32PidAlive(uint pid)
+    {
+        if (pid == 0) return false;
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        const uint STILL_ACTIVE = 259;
+        var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (handle == IntPtr.Zero) return false;
+        try
+        {
+            uint code;
+            return GetExitCodeProcess(handle, out code) && code == STILL_ACTIVE;
+        }
+        finally { CloseHandle(handle); }
+    }
+
+    private static string CheckPidsAlive(string csv)
+    {
+        var alive = new List<string>();
+        foreach (var part in (csv ?? "").Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            uint pid;
+            if (uint.TryParse(part.Trim(), out pid) && IsWin32PidAlive(pid))
+            {
+                alive.Add(pid.ToString());
+            }
+        }
+        return "{\"alive\":[" + string.Join(",", alive.ToArray()) + "]}";
+    }
+
+    private static List<Candidate> SelfAncestorChain()
+    {
+        var ordered = new List<Candidate>();
+        var parents = SnapshotProcesses();
+        uint selfPid = (uint)Process.GetCurrentProcess().Id;
+        ProcessEntry selfEntry;
+        if (!parents.TryGetValue(selfPid, out selfEntry)) return ordered;
+        uint current = selfEntry.ParentId;
+        for (int depth = 0; depth < 24 && current != 0 && current != selfPid; depth++)
+        {
+            ProcessEntry entry;
+            if (!parents.TryGetValue(current, out entry)) break;
+            ordered.Add(new Candidate { Pid = current, Persistent = true });
+            var name = Path.GetFileNameWithoutExtension(entry.Name).ToLowerInvariant();
+            if (name == "windowsterminal" || entry.ParentId == current || entry.ParentId == 0) break;
+            current = entry.ParentId;
+        }
+        return ordered;
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
         var stdout = GetStdHandle(-11);
         string result = "{}";
         try
@@ -306,37 +609,87 @@ internal static class PaneContext
             {
                 long hwnd;
                 ushort vk;
+                int minPanes = 2;
+                int delayMs = 0;
+                if (args.Length >= 5) int.TryParse(args[4], out minPanes);
+                if (args.Length >= 6) int.TryParse(args[5], out delayMs);
                 if (long.TryParse(args[1], out hwnd) && ushort.TryParse(args[3], out vk) && vk >= 0x84 && vk <= 0x87)
                 {
-                    result = TriggerAttach(hwnd, args[2], vk);
+                    result = TriggerAttach(hwnd, args[2], vk, minPanes, delayMs);
                 }
+            }
+            else if (args.Length >= 4 && args[0] == "--restore-focus")
+            {
+                long hwnd;
+                uint barPid = 0;
+                if (long.TryParse(args[1], out hwnd) && hwnd != 0 && uint.TryParse(args[3], out barPid))
+                {
+                    result = RestoreFocusAfterExit(hwnd, args[2], barPid);
+                }
+            }
+            else if (args.Length >= 2 && args[0] == "--tab-state")
+            {
+                long hwnd;
+                if (long.TryParse(args[1], out hwnd) && hwnd != 0)
+                {
+                    var target = new IntPtr(hwnd);
+                    var tab = SelectedTab(target);
+                    var paneCount = ActiveTabPaneCount(target);
+                    result = "{\"window\":" + hwnd + ",\"tab\":\"" + tab + "\",\"paneCount\":" + paneCount + "}";
+                }
+            }
+            else if (args.Length >= 2 && args[0] == "--pids-alive")
+            {
+                result = CheckPidsAlive(args[1]);
             }
             else
             {
-                uint pid;
-                if (args.Length == 0 || !uint.TryParse(args[0], out pid)) return 2;
+                bool isSelf = args.Length > 0 && args[0] == "self";
+                uint pid = 0;
+                if (args.Length == 0 || (!isSelf && !uint.TryParse(args[0], out pid))) return 2;
                 var provider = args.Length > 1 ? args[1] : "direct";
-                var includeTab = args.Length > 2 && args[2] == "tab";
-                var candidates = CandidateChain(pid, provider);
+                var tabMode = args.Length > 2 ? args[2] : "";
+                var includeTab = tabMode == "tab" || tabMode == "tab-only";
+                var includePaneCount = tabMode == "tab";
+                var candidates = isSelf ? SelfAncestorChain() : CandidateChain(pid, provider);
                 foreach (var candidate in candidates)
                 {
                     IntPtr console;
                     IntPtr window;
                     if (!TryResolveTerminalConsole(candidate.Pid, out console, out window)) continue;
-                    var process = Process.GetProcessById((int)candidate.Pid);
-                    var started = process.StartTime.ToUniversalTime().Ticks.ToString();
+                    string started = "";
+                    try
+                    {
+                        using (var process = Process.GetProcessById((int)candidate.Pid))
+                            started = process.StartTime.ToUniversalTime().Ticks.ToString();
+                    }
+                    catch { started = ""; }
                     var tab = includeTab ? SelectedTab(window) : "";
-                    var paneCount = includeTab ? ActiveTabPaneCount(window) : 0;
+                    var paneCount = includePaneCount ? ActiveTabPaneCount(window) : 0;
+                    int paneLeft = 0, paneTop = 0, paneRight = 0, paneBottom = 0;
+                    bool paneRectKnown = includeTab && TryFocusedPaneBounds(window, out paneLeft, out paneTop, out paneRight, out paneBottom);
                     var columns = ConsoleViewportColumns();
                     Rect clientRect;
-                    int clientHeight = GetClientRect(window, out clientRect) ? Math.Max(0, clientRect.Bottom - clientRect.Top) : 0;
+                    bool hasClientRect = GetClientRect(window, out clientRect);
+                    int clientWidth = hasClientRect ? Math.Max(0, clientRect.Right - clientRect.Left) : 0;
+                    int clientHeight = hasClientRect ? Math.Max(0, clientRect.Bottom - clientRect.Top) : 0;
+                    uint dpi = 96;
+                    try { uint d = GetDpiForWindow(window); if (d >= 72) dpi = d; } catch { }
                     result = "{\"ownerPid\":" + candidate.Pid +
+                        ",\"winHostPid\":" + candidate.Pid +
                         ",\"persistentOwner\":" + (candidate.Persistent ? "true" : "false") +
                         ",\"startedAt\":\"" + started +
                         "\",\"window\":" + window.ToInt64() + ",\"console\":" + console.ToInt64() +
                         ",\"columns\":" + columns +
+                        ",\"clientWidth\":" + clientWidth +
                         ",\"clientHeight\":" + clientHeight +
+                        ",\"dpi\":" + dpi +
                         ",\"paneCount\":" + paneCount +
+                        ",\"paneRectKnown\":" + (paneRectKnown ? "true" : "false") +
+                        ",\"paneLeft\":" + paneLeft +
+                        ",\"paneTop\":" + paneTop +
+                        ",\"paneRight\":" + paneRight +
+                        ",\"paneBottom\":" + paneBottom +
                         ",\"foreground\":" + (GetForegroundWindow() == window ? "true" : "false") +
                         ",\"visible\":" + (IsWindowVisible(console) ? "true" : "false") +
                         ",\"tab\":\"" + tab + "\"}";
@@ -346,8 +699,15 @@ internal static class PaneContext
         }
         catch { result = "{}"; }
         finally { FreeConsole(); }
-        using (var stream = new FileStream(new SafeFileHandle(stdout, false), FileAccess.Write))
-        using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.WriteLine(result);
+        if (stdout != IntPtr.Zero && stdout != new IntPtr(-1))
+        {
+            try
+            {
+                using (var stream = new FileStream(new SafeFileHandle(stdout, false), FileAccess.Write))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.WriteLine(result);
+            }
+            catch { }
+        }
         return 0;
     }
 }

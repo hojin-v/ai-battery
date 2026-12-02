@@ -99,7 +99,9 @@ test("POSIX real PTY stays interactive with one Korean status row across repeate
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-screen-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const helper = fileURLToPath(new URL("./helpers/posix-screen.py", import.meta.url));
-  const result = spawnSync("python3", [helper, runner, root], { encoding: "utf8", timeout: 10000 });
+  const result = spawnSync("python3", [helper, runner, root], {
+    encoding: "utf8", timeout: 10000, env: { ...process.env, AI_BATTERY_BAR_POSITION: "bottom" }
+  });
   assert.equal(result.status, 0, `${result.error || ""}\n${result.stdout}\n${result.stderr}`);
   const report = JSON.parse(result.stdout);
   assert.equal(report.inputCount, 6);

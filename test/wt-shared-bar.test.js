@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import EventEmitter from "node:events";
 import { spawn } from "node:child_process";
 import test from "node:test";
+import {
+  diagnosePaneContextHelper,
+  isPaneSharedBarActive,
+  paneUsageDecision,
+  preparePaneContextHelper,
+  readConfiguredSplitBarMode,
+  resolveSplitBarMode
+} from "../lib/platforms/windows/shared-bar-platform.js";
 import {
   claimAutoAttachTrigger,
   listActiveAiSessions,
@@ -21,7 +30,6 @@ import {
   WT_ATTACH_ACTION_ID,
   WT_BAR_PROFILE_GUID,
   WT_BAR_PROFILE_NAME,
-  WT_NEW_TAB_ACTION_ID,
   buildWtFragment,
   diagnoseWtFragment,
   installWtFragment,
@@ -29,16 +37,21 @@ import {
   readWtTriggerKeybinding,
   removeWtTriggerKeybinding,
   readDefaultProfileAppearance,
+  readWtProfileColorMap,
   removeWtFragment,
+  updateWtFragmentPosition,
   wtFragmentPath
 } from "../lib/platforms/windows/wt-fragment.js";
 import {
   BAR_ENTER_SEQUENCE,
   BAR_EXIT_SEQUENCE,
-  buildWtLaunchArgs,
   evaluateSplitLifecycle,
   formatBarFrame,
+  formatVerticalBarFrame,
+  formatVerticalStatusLines,
   handleBarInputChunk,
+  oscThemeSequence,
+  resolveTabThemeColors,
   runSharedBar,
   shouldAutoExitOnResize
 } from "../lib/platforms/windows/wt-bar.js";
@@ -149,19 +162,16 @@ test("WT JSON Fragment registers hidden bar profile, root-split multipleActions,
     assert.equal(barProfile.font.size, 12);
     assert.match(barProfile.commandline, /node\.exe".*ai-battery\.js" bar$/);
 
+    assert.equal(parsed.actions.length, 1);
     const attach = parsed.actions.find(a => a.id === WT_ATTACH_ACTION_ID);
     assert.ok(attach);
     assert.equal(attach.command.action, "multipleActions");
     assert.equal(attach.command.actions[0].action, "moveFocus");
     assert.equal(attach.command.actions[0].direction, "parent");
-    assert.ok(attach.command.actions.some(a => a.action === "splitPane" && a.split === "down" && a.profile === WT_BAR_PROFILE_NAME));
-    assert.ok(attach.command.actions.some(a => a.action === "resizePane" && a.direction === "down"));
+    assert.ok(attach.command.actions.some(a => a.action === "splitPane" && a.split === "down" && a.size === 0.2 && a.profile === WT_BAR_PROFILE_NAME));
+    assert.equal(attach.command.actions.filter(a => a.action === "resizePane" && a.direction === "down").length, 3);
     assert.equal(attach.command.actions.at(-1).action, "moveFocus");
-    assert.equal(attach.command.actions.at(-1).direction, "previous");
-
-    const newTab = parsed.actions.find(a => a.id === WT_NEW_TAB_ACTION_ID);
-    assert.ok(newTab);
-    assert.equal(newTab.command.actions[0].action, "newTab");
+    assert.equal(attach.command.actions.at(-1).direction, "up");
 
     const diag = diagnoseWtFragment({ env });
     assert.equal(diag.installed, true);
@@ -180,7 +190,7 @@ test("native bar renderer handles synchronized framing, focus bounce, auto-exit 
   const frame = formatBarFrame("Codex 71% · Claude 84%", 120);
   assert.ok(frame.startsWith("\x1b[?2026h"));
   assert.ok(frame.includes("\x1b[1;1HCodex 71% · Claude 84%\x1b[0m\x1b[K"));
-  assert.ok(frame.includes("\x1b[2;1H\x1b[2K"));
+  assert.ok(frame.includes("\x1b[2;1H\x1b[J"));
   assert.ok(frame.endsWith("\x1b[?2026l"));
 
   // Auto-exit heuristic: stays open on normal window maximize (2 -> 3-4 rows),
@@ -197,12 +207,6 @@ test("native bar renderer handles synchronized framing, focus bounce, auto-exit 
   assert.equal(quit, 0);
   assert.equal(handleBarInputChunk("q", { onFocusIn: () => { bounced += 1; }, onQuit: () => { quit += 1; } }), "quit");
   assert.equal(quit, 1);
-
-  assert.deepEqual(
-    buildWtLaunchArgs({ attachCurrent: false }),
-    ["-w", "0", "new-tab", ";", "split-pane", "-H", "-s", "0.08", "-p", WT_BAR_PROFILE_GUID, ";", "move-focus", "up"]
-  );
-  assert.throws(() => buildWtLaunchArgs({ attachCurrent: true }), /command palette/);
 
   // End-to-end bar lifecycle with fake streams and real lease directory.
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-bar-run-"));
@@ -230,6 +234,7 @@ test("native bar renderer handles synchronized framing, focus bounce, auto-exit 
       stdin,
       env: { AI_BATTERY_STATE_DIR: stateDir },
       resolveContext: () => context,
+      focusBounceGraceMs: 0,
       bounceFocus: () => { focusBounces += 1; }
     });
 
@@ -286,8 +291,8 @@ test("evaluateSplitLifecycle closes bar when split ends or last pane closes with
 
 test("buildWtFragment produces valid structure with custom splitSize and defaults", () => {
   const fragment = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js" });
-  assert.equal(fragment.profiles[0].padding, "16, 5, 12, 5");
-  assert.equal(fragment.actions.length, 2);
+  assert.equal(fragment.profiles[0].padding, "16, 4, 12, 4");
+  assert.equal(fragment.actions.length, 1);
 });
 
 test("bar clipping counts colored screen cells and keeps ANSI sequences complete", () => {
@@ -407,11 +412,19 @@ test("auto-attach triggers once when 2+ distinct AI panes share a tab and respec
 
 
 
-test("AI exit closes the bar while its shell pane stays open, even on another selected tab", () => {
-  const closed = evaluateSplitLifecycle({ myTab: "a", selectedTab: "b", paneCount: 8,
+test("AI exit keeps the root-split bar open while 2+ work panes remain split and closes once the split ends", () => {
+  // While 2+ work panes remain open (paneCount >= 3), closing the root-split bar
+  // triggers Windows Terminal's Pane::_CloseChild bug (#20988) and drops focus.
+  const stayedSplit = evaluateSplitLifecycle({ myTab: "a", selectedTab: "a", paneCount: 3,
     hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
-  assert.equal(closed.shouldExit, true);
-  assert.equal(closed.reason, "ai-sessions-ended");
+  assert.equal(stayedSplit.shouldExit, false);
+  const otherTab = evaluateSplitLifecycle({ myTab: "a", selectedTab: "b", paneCount: 8,
+    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
+  assert.equal(otherTab.shouldExit, false);
+  const splitClosed = evaluateSplitLifecycle({ myTab: "a", selectedTab: "a", paneCount: 2,
+    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
+  assert.equal(splitClosed.shouldExit, true);
+  assert.equal(splitClosed.reason, "split-ended");
   const unresolved = evaluateSplitLifecycle({ myTab: "a", selectedTab: "", paneCount: 1, hadMultipleWorkPanes: true });
   assert.equal(unresolved.shouldExit, false);
 });
@@ -491,5 +504,562 @@ test("reset preserves a pre-existing user binding and disables its automatic tri
     removeWtFragment({ env });
     assert.equal(fs.readFileSync(settings, "utf8"), original);
     assert.equal(diagnoseWtFragment({ env }).autoAttach, false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("reset after unrelated user edit restores strict JSON and deletes verified backup", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-strict-json-"));
+  try {
+    const file = path.join(root, "settings.json");
+    const original = JSON.stringify({
+      defaultProfile: "{a}",
+      keybindings: [{ id: "User.keep", keys: "ctrl+1" }]
+    }, null, 2);
+    fs.writeFileSync(file, original);
+    assert.equal(ensureWtTriggerKeybinding(file).ok, true);
+    const record = JSON.parse(fs.readFileSync(`${file}.ai-battery-trigger.json`, "utf8"));
+    assert.equal(record.addedComma, true);
+    assert.equal(record.createdKeybindings, false);
+    assert.equal(fs.existsSync(record.backupPath), true);
+
+    // Unrelated edit forces AST removal path instead of full backup restore.
+    const edited = fs.readFileSync(file, "utf8").replace('"{a}"', '"{b}"');
+    fs.writeFileSync(file, edited);
+
+    assert.equal(removeWtTriggerKeybinding(file).removed, true);
+    const after = fs.readFileSync(file, "utf8");
+    const parsed = JSON.parse(after); // Must be strict JSON (no trailing comma).
+    assert.equal(parsed.defaultProfile, "{b}");
+    assert.deepEqual(parsed.keybindings, [{ id: "User.keep", keys: "ctrl+1" }]);
+    assert.equal(fs.existsSync(record.backupPath), false);
+    assert.equal(fs.existsSync(`${file}.ai-battery-trigger.json`), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("reset preserves pre-existing trailing commas and comments around owned items and commas", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-jsonc-comments-"));
+  try {
+    // 1. Pre-existing trailing comma + comments before/after comma must stay intact.
+    const trailing = path.join(root, "trailing.json");
+    fs.writeFileSync(trailing, '{\n  "defaultProfile": "old",\n  "keybindings": [\n    {"id":"User.keep","keys":"ctrl+1"} /* before */ , /* after */\n  ]\n}');
+    assert.equal(ensureWtTriggerKeybinding(trailing).ok, true);
+    const record = JSON.parse(fs.readFileSync(`${trailing}.ai-battery-trigger.json`, "utf8"));
+    assert.equal(record.addedComma, false);
+    fs.writeFileSync(trailing, fs.readFileSync(trailing, "utf8").replace('"old"', '"new"'));
+    assert.equal(removeWtTriggerKeybinding(trailing).removed, true);
+    const trailingAfter = fs.readFileSync(trailing, "utf8");
+    assert.match(trailingAfter, /\/\* before \*\/ , \/\* after \*\//);
+    assert.doesNotMatch(trailingAfter, /AiBattery\.AttachBar/);
+    assert.equal(fs.existsSync(record.backupPath), false);
+
+    // 2. Owned item as first/middle item with comment between owned item and its comma.
+    const middle = path.join(root, "middle.json");
+    fs.writeFileSync(middle, '{\n  "keybindings": [\n    {"id":"User.first","keys":"ctrl+1"}\n  ]\n}');
+    assert.equal(ensureWtTriggerKeybinding(middle).ok, true);
+    const midInstalled = fs.readFileSync(middle, "utf8");
+    const withCommentAndNext = midInstalled.replace(
+      '{"id":"AiBattery.AttachBar","keys":"f24"}',
+      '{"id":"AiBattery.AttachBar","keys":"f24"} /* keep comment */ , {"id":"User.last","keys":"ctrl+2"}'
+    );
+    fs.writeFileSync(middle, withCommentAndNext);
+    assert.equal(removeWtTriggerKeybinding(middle).removed, true);
+    const midAfter = fs.readFileSync(middle, "utf8");
+    assert.match(midAfter, /\/\* keep comment \*\//);
+    assert.match(midAfter, /User\.first/);
+    assert.match(midAfter, /User\.last/);
+    assert.doesNotMatch(midAfter, /AiBattery\.AttachBar/);
+    // Stripping comments leaves strict JSON.
+    const midParsed = JSON.parse(midAfter.replace(/\/\*[^*]*\*\//g, ""));
+    assert.equal(midParsed.keybindings.length, 2);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("reset removes newly-created keybindings property and added root comma after unrelated edits", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-created-kb-"));
+  try {
+    // 1. Settings originally without keybindings -> unrelated edit -> property & root comma removed.
+    const file = path.join(root, "settings.json");
+    fs.writeFileSync(file, '{\n  "defaultProfile": "{a}"\n}');
+    assert.equal(ensureWtTriggerKeybinding(file).ok, true);
+    const record = JSON.parse(fs.readFileSync(`${file}.ai-battery-trigger.json`, "utf8"));
+    assert.equal(record.createdKeybindings, true);
+    assert.equal(record.addedComma, true);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"{a}"', '"{b}"'));
+    assert.equal(removeWtTriggerKeybinding(file).removed, true);
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(parsed, { defaultProfile: "{b}" });
+    assert.equal(fs.existsSync(record.backupPath), false);
+
+    // 2. If user added another keybinding inside newly-created keybindings, keep keybindings array with user binding.
+    const shared = path.join(root, "shared.json");
+    fs.writeFileSync(shared, '{\n  "defaultProfile": "{a}"\n}');
+    assert.equal(ensureWtTriggerKeybinding(shared).ok, true);
+    const withUserKb = fs.readFileSync(shared, "utf8").replace(
+      '{"id":"AiBattery.AttachBar","keys":"f24"}',
+      '{"id":"User.added","keys":"ctrl+k"}, {"id":"AiBattery.AttachBar","keys":"f24"}'
+    );
+    fs.writeFileSync(shared, withUserKb);
+    assert.equal(removeWtTriggerKeybinding(shared).removed, true);
+    const sharedParsed = JSON.parse(fs.readFileSync(shared, "utf8"));
+    assert.deepEqual(sharedParsed, {
+      defaultProfile: "{a}",
+      keybindings: [{ id: "User.added", keys: "ctrl+k" }]
+    });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("WT Settings UI key-reordered binding is still recognized as owned on setup and reset", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-reordered-keys-"));
+  try {
+    const file = path.join(root, "settings.json");
+    fs.writeFileSync(file, JSON.stringify({ keybindings: [{ id: "User.keep", keys: "ctrl+1" }] }, null, 2));
+    assert.equal(ensureWtTriggerKeybinding(file).ok, true);
+    // Simulate WT Settings UI re-serializing with reversed property order.
+    const reordered = fs.readFileSync(file, "utf8").replace(
+      '{"id":"AiBattery.AttachBar","keys":"f24"}',
+      '{"keys":"f24","id":"AiBattery.AttachBar"}'
+    );
+    fs.writeFileSync(file, reordered);
+    const second = ensureWtTriggerKeybinding(file);
+    assert.equal(second.ok, true);
+    assert.equal(second.changed, false);
+    assert.equal(removeWtTriggerKeybinding(file).removed, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+      keybindings: [{ id: "User.keep", keys: "ctrl+1" }]
+    });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("backup safety verifies ownership, symlink, and originalHash and infers legacy v1 records", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-backup-safety-"));
+  try {
+    // 1. Tampered backup is preserved (never deleted) even when AST removal succeeds.
+    const tampered = path.join(root, "tampered.json");
+    fs.writeFileSync(tampered, JSON.stringify({ keybindings: [{ id: "User.keep", keys: "ctrl+1" }] }));
+    assert.equal(ensureWtTriggerKeybinding(tampered).ok, true);
+    const tamperedRec = JSON.parse(fs.readFileSync(`${tampered}.ai-battery-trigger.json`, "utf8"));
+    fs.writeFileSync(tamperedRec.backupPath, '{"userEditedBackup":true}');
+    fs.writeFileSync(tampered, fs.readFileSync(tampered, "utf8").replace("User.keep", "User.keep2"));
+    assert.equal(removeWtTriggerKeybinding(tampered).removed, true);
+    assert.equal(fs.existsSync(tamperedRec.backupPath), true);
+
+    // 2. Out-of-directory backupPath is rejected on restore and never unlinked.
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-outside-"));
+    try {
+      const foreign = path.join(outsideDir, "precious.json");
+      const target = path.join(root, "foreign-target.json");
+      const original = JSON.stringify({ keybindings: [{ id: "User.keep", keys: "ctrl+1" }] });
+      fs.writeFileSync(target, original);
+      fs.writeFileSync(foreign, original);
+      assert.equal(ensureWtTriggerKeybinding(target).ok, true);
+      const recFile = `${target}.ai-battery-trigger.json`;
+      const rec = JSON.parse(fs.readFileSync(recFile, "utf8"));
+      rec.backupPath = foreign;
+      fs.writeFileSync(recFile, JSON.stringify(rec));
+      assert.equal(removeWtTriggerKeybinding(target).retained, true);
+      assert.equal(fs.existsSync(foreign), true);
+    } finally { fs.rmSync(outsideDir, { recursive: true, force: true }); }
+
+    // 3. Symlinked backupPath is rejected and never unlinked.
+    const symSettings = path.join(root, "sym.json");
+    const symOriginal = JSON.stringify({ keybindings: [{ id: "User.keep", keys: "ctrl+1" }] });
+    fs.writeFileSync(symSettings, symOriginal);
+    assert.equal(ensureWtTriggerKeybinding(symSettings).ok, true);
+    const symRec = JSON.parse(fs.readFileSync(`${symSettings}.ai-battery-trigger.json`, "utf8"));
+    const realTarget = path.join(root, "real-file.json");
+    fs.writeFileSync(realTarget, symOriginal);
+    fs.unlinkSync(symRec.backupPath);
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(realTarget, symRec.backupPath, "file");
+      symlinkCreated = true;
+    } catch (error) {
+      if (!["EPERM", "EACCES", "ENOTSUP"].includes(error?.code)) throw error;
+    }
+    if (symlinkCreated) {
+      assert.equal(removeWtTriggerKeybinding(symSettings).retained, true);
+      assert.equal(fs.lstatSync(symRec.backupPath).isSymbolicLink(), true);
+    }
+
+    // 4. User-edited keybinding preserves both record and backup.
+    const editedSettings = path.join(root, "edited.json");
+    fs.writeFileSync(editedSettings, JSON.stringify({ keybindings: [] }));
+    assert.equal(ensureWtTriggerKeybinding(editedSettings).ok, true);
+    const editedRec = JSON.parse(fs.readFileSync(`${editedSettings}.ai-battery-trigger.json`, "utf8"));
+    fs.writeFileSync(editedSettings, fs.readFileSync(editedSettings, "utf8").replace("f24", "ctrl+alt+b"));
+    assert.equal(removeWtTriggerKeybinding(editedSettings).retained, true);
+    assert.equal(fs.existsSync(`${editedSettings}.ai-battery-trigger.json`), true);
+    assert.equal(fs.existsSync(editedRec.backupPath), true);
+
+    // 5. Legacy v1 record (no addedComma/createdKeybindings fields) infers from verified backup.
+    const legacy = path.join(root, "legacy.json");
+    fs.writeFileSync(legacy, JSON.stringify({ defaultProfile: "{x}", keybindings: [{ id: "User.keep", keys: "ctrl+1" }] }, null, 2));
+    assert.equal(ensureWtTriggerKeybinding(legacy).ok, true);
+    const legacyRecFile = `${legacy}.ai-battery-trigger.json`;
+    const legacyRec = JSON.parse(fs.readFileSync(legacyRecFile, "utf8"));
+    delete legacyRec.addedComma;
+    delete legacyRec.createdKeybindings;
+    fs.writeFileSync(legacyRecFile, JSON.stringify(legacyRec));
+    fs.writeFileSync(legacy, fs.readFileSync(legacy, "utf8").replace('"{x}"', '"{y}"'));
+    assert.equal(removeWtTriggerKeybinding(legacy).removed, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(legacy, "utf8")), {
+      defaultProfile: "{y}",
+      keybindings: [{ id: "User.keep", keys: "ctrl+1" }]
+    });
+    assert.equal(fs.existsSync(legacyRec.backupPath), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("readDefaultProfileAppearance handles UTF-8 BOM in Windows Terminal settings.json", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-wt-bom-"));
+  try {
+    const file = path.join(root, "settings.json");
+    fs.writeFileSync(file, `\uFEFF{"defaultProfile":"{1}","profiles":{"list":[{"guid":"{1}","colorScheme":"Campbell","font":{"face":"Consolas","size":11}}]}}`, "utf8");
+    const appearance = readDefaultProfileAppearance(file);
+    assert.equal(appearance.colorScheme, "Campbell");
+    assert.equal(appearance.fontFace, "Consolas");
+    assert.equal(appearance.fontSize, 11);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("isPaneSharedBarActive rechecks lease only without console probing and handles missing context", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-recheck-"));
+  try {
+    const context = { window: 4040, tab: "tab-recheck" };
+    const alive = new Set([9001]);
+    const isAlive = pid => alive.has(pid);
+
+    assert.equal(isPaneSharedBarActive(null), false);
+    assert.equal(isPaneSharedBarActive({ root: null, context: null }), false);
+    assert.equal(isPaneSharedBarActive({ root, context: { window: 4040, tab: "" } }, { isAlive }), false);
+    assert.equal(isPaneSharedBarActive({ root, context }, { now: 1000, isAlive }), false);
+
+    // Simulate a bar attaching while usage collection ran.
+    claimSharedBar({ root, context, pid: 9001, startedAt: "t1", now: 1200, isAlive });
+    assert.equal(isPaneSharedBarActive({ root, context }, { now: 1500, isAlive }), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("preparePaneContextHelper and diagnosePaneContextHelper report readiness without building when build:false", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-helper-diag-"));
+  try {
+    const dataDir = path.join(root, "data");
+    const winDir = path.join(root, "Windows");
+    const env = { AI_BATTERY_DATA_DIR: dataDir, WINDIR: winDir };
+
+    // Non-win32 returns unavailable without touching disk.
+    const nonWin = diagnosePaneContextHelper(env, { platform: "linux" });
+    assert.equal(nonWin.ready, false);
+    assert.equal(nonWin.path, null);
+
+    // Missing csc.exe
+    const noCsc = diagnosePaneContextHelper(env, { platform: "win32" });
+    assert.equal(noCsc.ready, false);
+    assert.equal(noCsc.compiler, null);
+    assert.match(noCsc.reason, /csc\.exe not found/);
+
+    // csc.exe exists but WPF references missing
+    const fwDir = path.join(winDir, "Microsoft.NET", "Framework64", "v4.0.30319");
+    fs.mkdirSync(fwDir, { recursive: true });
+    fs.writeFileSync(path.join(fwDir, "csc.exe"), "stub");
+    const noWpf = diagnosePaneContextHelper(env, { platform: "win32" });
+    assert.equal(noWpf.ready, false);
+    assert.ok(noWpf.compiler);
+    assert.match(noWpf.reason, /UIAutomationClient\.dll/);
+
+    // All WPF references exist, build:false must NOT invoke compiler
+    const wpfDir = path.join(fwDir, "WPF");
+    fs.mkdirSync(wpfDir, { recursive: true });
+    for (const dll of ["UIAutomationClient.dll", "UIAutomationTypes.dll", "WindowsBase.dll"]) {
+      fs.writeFileSync(path.join(wpfDir, dll), "stub");
+    }
+    const notBuilt = diagnosePaneContextHelper(env, { platform: "win32" });
+    assert.equal(notBuilt.ready, false);
+    assert.equal(notBuilt.built, false);
+    assert.match(notBuilt.reason, /ai-battery setup split/);
+
+    // 0-byte executable is NOT treated as ready
+    const sourceHash = crypto.createHash("sha256")
+      .update(fs.readFileSync(new URL("../vendor/PaneContext.cs", import.meta.url)))
+      .digest("hex")
+      .slice(0, 16);
+    const exePath = path.join(dataDir, "bin", `pane-context-${sourceHash}.exe`);
+    fs.mkdirSync(path.dirname(exePath), { recursive: true });
+    fs.writeFileSync(exePath, "");
+    assert.equal(diagnosePaneContextHelper(env, { platform: "win32" }).ready, false);
+
+    // Non-empty valid hash-addressed executable is immediately ready (without touching compiler)
+    fs.writeFileSync(exePath, "MZ-valid-helper");
+    const ready = preparePaneContextHelper(env, { build: false, platform: "win32" });
+    assert.equal(ready.ready, true);
+    assert.equal(ready.built, false);
+    assert.equal(ready.path, exePath);
+    assert.equal(ready.reason, null);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("runSharedBar retries transient empty tab on startup and tolerates renderLine errors", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-bar-retry-"));
+  try {
+    const stdout = Object.assign(new EventEmitter(), {
+      columns: 100,
+      rows: 2,
+      writes: [],
+      write(chunk) { this.writes.push(chunk); return true; }
+    });
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode(value) { this.isRaw = value; },
+      resume() {},
+      pause() {}
+    });
+    let calls = 0;
+    let renderCalls = 0;
+    const running = runSharedBar({
+      intervalSeconds: 10,
+      renderLine: () => {
+        renderCalls += 1;
+        if (renderCalls === 1) throw new Error("transient log read error");
+        return "Recovered";
+      },
+      stdout,
+      stdin,
+      env: { AI_BATTERY_STATE_DIR: stateDir },
+      startupTabRetryDelayMs: 0,
+      resolveContext: () => {
+        calls += 1;
+        return calls === 1
+          ? { window: 9191, tab: "", startedAt: "t1" }
+          : { window: 9191, tab: "tab-settled", startedAt: "t1" };
+      }
+    });
+    assert.equal(calls, 2);
+    assert.equal(isSharedBarActive({ root: path.join(stateDir, "shared-bars"), context: { window: 9191, tab: "tab-settled" } }).active, true);
+    stdin.emit("data", "q");
+    const result = await running;
+    assert.equal(result.reason, "user-quit");
+  } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
+});
+
+test("resolveSplitBarMode and paneUsageDecision honor display-config splitBar modes and env overrides", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-split-mode-"));
+  try {
+    const sharedDir = path.join(root, "shared");
+    const localState = path.join(root, "state");
+    fs.mkdirSync(sharedDir, { recursive: true });
+    fs.mkdirSync(localState, { recursive: true });
+
+    const baseEnv = { AI_BATTERY_STATE_DIR: localState, AI_BATTERY_SHARED_USAGE_STATE_DIR: sharedDir };
+    const writeMode = (splitBar, dir = sharedDir) => {
+      fs.writeFileSync(path.join(dir, "display-config.json"), JSON.stringify({
+        version: 1,
+        providers: { codex: true, claude: true, antigravity: true },
+        providerOrder: ["codex", "claude", "antigravity"],
+        splitBar
+      }));
+    };
+
+    // Missing config defaults to auto; invalid/foreign JSON falls back safely to auto.
+    assert.equal(readConfiguredSplitBarMode(baseEnv), "auto");
+    fs.writeFileSync(path.join(sharedDir, "display-config.json"), '{"foreign":true}');
+    assert.equal(readConfiguredSplitBarMode(baseEnv), "auto");
+
+    // Shared config takes precedence over local state config.
+    writeMode("off", localState);
+    writeMode("manual", sharedDir);
+    assert.equal(readConfiguredSplitBarMode(baseEnv), "manual");
+    assert.deepEqual(resolveSplitBarMode(baseEnv), { mode: "manual", configuredMode: "manual", envOverride: null });
+
+    // Env overrides take highest precedence.
+    assert.deepEqual(
+      resolveSplitBarMode({ ...baseEnv, AI_BATTERY_WT_BAR: "0" }),
+      { mode: "off", configuredMode: "manual", envOverride: "AI_BATTERY_WT_BAR" }
+    );
+    assert.deepEqual(
+      resolveSplitBarMode({ ...baseEnv, AI_BATTERY_PANE_SHARING: "false" }),
+      { mode: "off", configuredMode: "manual", envOverride: "AI_BATTERY_PANE_SHARING" }
+    );
+    writeMode("auto", sharedDir);
+    assert.deepEqual(
+      resolveSplitBarMode({ ...baseEnv, AI_BATTERY_WT_AUTO_ATTACH: "off" }),
+      { mode: "manual", configuredMode: "auto", envOverride: "AI_BATTERY_WT_AUTO_ATTACH" }
+    );
+    writeMode("off", sharedDir);
+    assert.deepEqual(
+      resolveSplitBarMode({ ...baseEnv, AI_BATTERY_WT_AUTO_ATTACH: "0" }),
+      { mode: "off", configuredMode: "off", envOverride: null }
+    );
+
+    const sharedRoot = path.join(localState, "shared-bars");
+    const tab = { window: 7777, tab: "tab-modes" };
+    const alive = new Set([process.pid, 4101, 4102, 9999]);
+    const isAlive = pid => alive.has(pid);
+    const pane1 = { ...tab, console: 111, ownerPid: 4101, startedAt: "t1", columns: 96, foreground: false };
+    const pane2 = { ...tab, console: 222, ownerPid: 4102, startedAt: "t2", columns: 108, foreground: true };
+
+    // 1. "off" mode: no session registration, no auto-attach, no hiding even if a bar lease exists.
+    writeMode("off", sharedDir);
+    claimSharedBar({ root: sharedRoot, context: tab, pid: 9999, startedAt: "bar", isAlive });
+    let triggers = 0;
+    const offDecision = paneUsageDecision("claude", {
+      env: baseEnv,
+      platform: "win32",
+      resolveContext: () => pane2,
+      resolveTrigger: () => ({ vk: 0x87 }),
+      triggerAttach: () => { triggers += 1; },
+      isAlive
+    });
+    assert.deepEqual(offDecision, {
+      showUsage: true,
+      coordinated: false,
+      sharedBar: false,
+      columns: 108,
+      root: null,
+      context: null
+    });
+    assert.equal(triggers, 0);
+    assert.equal(listActiveAiSessions({ root: sharedRoot, context: tab, isAlive }).length, 0);
+
+    // 2. "manual" mode: hides duplicate row when bar is active, registers session, but NEVER auto-triggers when bar is absent.
+    writeMode("manual", sharedDir);
+    const manualWithBar = paneUsageDecision("claude", {
+      env: baseEnv,
+      platform: "win32",
+      resolveContext: () => pane2,
+      resolveTrigger: () => ({ vk: 0x87 }),
+      triggerAttach: () => { triggers += 1; },
+      isAlive
+    });
+    assert.equal(manualWithBar.showUsage, false);
+    assert.equal(manualWithBar.coordinated, true);
+    assert.equal(manualWithBar.sharedBar, true);
+    assert.equal(manualWithBar.root, sharedRoot);
+    assert.equal(triggers, 0);
+
+    releaseSharedBar({ leaseFile: sharedBarLeasePath(sharedRoot, tab), pid: 9999, startedAt: "bar" });
+    registerAiSession({ root: sharedRoot, context: pane1, provider: "codex" });
+    const manualNoBar = paneUsageDecision("claude", {
+      env: baseEnv,
+      platform: "win32",
+      resolveContext: () => pane2,
+      resolveTrigger: () => ({ vk: 0x87 }),
+      triggerAttach: () => { triggers += 1; },
+      isAlive
+    });
+    assert.equal(manualNoBar.showUsage, true);
+    assert.equal(manualNoBar.sharedBar, false);
+    assert.equal(manualNoBar.root, sharedRoot);
+    assert.equal(triggers, 0);
+    assert.equal(listActiveAiSessions({ root: sharedRoot, context: tab, isAlive }).length, 2);
+
+    // 3. "auto" mode: triggers native attach when 2+ active AI sessions exist in foreground tab.
+    writeMode("auto", sharedDir);
+    const autoNoBar = paneUsageDecision("claude", {
+      env: baseEnv,
+      platform: "win32",
+      resolveContext: () => pane2,
+      resolveTrigger: () => ({ vk: 0x87 }),
+      triggerAttach: () => { triggers += 1; },
+      isAlive
+    });
+    assert.equal(autoNoBar.showUsage, true);
+    assert.equal(triggers, 1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("WT fragment placement (top/left/right/bottom), Ubuntu fragment theme matching, and vertical sidebar layout", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-pos-theme-"));
+  try {
+    // 1. Placement directions and vertical vs horizontal defaults
+    const topFrag = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "top" });
+    const topSplit = topFrag.actions[0].command.actions.find(a => a.action === "splitPane");
+    assert.equal(topSplit.split, "up");
+    assert.equal(topSplit.size, 0.8);
+    assert.equal(topFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "up").length, 3);
+    assert.deepEqual(topFrag.actions[0].command.actions.at(-1), { action: "moveFocus", direction: "down" });
+
+    const leftFrag = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "left" });
+    const leftSplit = leftFrag.actions[0].command.actions.find(a => a.action === "splitPane");
+    assert.equal(leftSplit.split, "left");
+    assert.equal(leftSplit.size, 0.89);
+    assert.equal(leftFrag.profiles[0].padding, "2, 4, 2, 4");
+    assert.equal(leftFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "left").length, 1);
+    assert.deepEqual(leftFrag.actions[0].command.actions.at(-1), { action: "moveFocus", direction: "right" });
+
+    const rightFrag = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "right" });
+    const rightSplit = rightFrag.actions[0].command.actions.find(a => a.action === "splitPane");
+    assert.equal(rightSplit.split, "right");
+    assert.equal(rightSplit.size, 0.11);
+    assert.equal(rightFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "right").length, 1);
+    assert.deepEqual(rightFrag.actions[0].command.actions.at(-1), { action: "moveFocus", direction: "left" });
+
+    // Dynamic windowClientWidth + DPI keeps vertical bar slim (~73 DIPs) across 1440px, 2560px, and 200% HiDPI.
+    const right1440 = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "right", windowClientWidth: 1424, windowDpi: 96 });
+    const right2560 = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "right", windowClientWidth: 2560, windowDpi: 96 });
+    const rightHidpi = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "right", windowClientWidth: 2854, windowDpi: 192 });
+    const s1440 = right1440.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    const s2560 = right2560.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    const sHidpi = rightHidpi.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    assert.ok(Math.abs(((s1440 - 0.05) * 1424) - 73) <= 3);
+    assert.ok(Math.abs(((s2560 - 0.05) * 2560) - 73) <= 3);
+    assert.ok(Math.abs(((sHidpi - 0.05) * 2854) - 146) <= 5);
+    const left2560 = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "left", windowClientWidth: 2560, windowDpi: 96 });
+    const sLeft2560 = left2560.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    assert.ok(Math.abs(((1 - sLeft2560 - 0.05) * 2560) - 73) <= 3);
+
+    // 2. Fragment updateWtFragmentPosition switches an installed fragment cleanly
+    const env = { LOCALAPPDATA: root };
+    const installed = installWtFragment({ env, nodePath: "node.exe", cliPath: "C:\\ai-battery\\bin\\ai-battery.js", bindAutoTrigger: false });
+    assert.equal(installed.ok, true);
+    const updated = updateWtFragmentPosition({ env, position: "right" });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.updated, true);
+    const reread = JSON.parse(fs.readFileSync(installed.fragmentPath, "utf8"));
+    assert.equal(reread.actions[0].command.actions.find(a => a.action === "splitPane").split, "right");
+
+    // 3. Ubuntu fragment colorScheme resolves #300A24 for both profileId and wslDistro
+    const wslFragDir = path.join(root, "Microsoft", "Windows Terminal", "Fragments", "Microsoft.WSL");
+    fs.mkdirSync(wslFragDir, { recursive: true });
+    fs.writeFileSync(path.join(wslFragDir, "{ubuntu-guid}.json"), JSON.stringify({
+      profiles: [{ guid: "{ubuntu-guid}", name: "Ubuntu-24.04", colorScheme: "Ubuntu", "wsl.distribution-type": "ubuntu" }],
+      schemes: [{ name: "Ubuntu", background: "#300A24", foreground: "#FFFFFF" }]
+    }));
+    const colorMap = readWtProfileColorMap(env);
+    const byGuid = resolveTabThemeColors([{ profileId: "{UBUNTU-GUID}" }], colorMap);
+    assert.deepEqual(byGuid, { background: "#300A24", foreground: "#FFFFFF" });
+    const byDistro = resolveTabThemeColors([{ wslDistro: "Ubuntu-24.04" }], colorMap);
+    assert.deepEqual(byDistro, { background: "#300A24", foreground: "#FFFFFF" });
+    assert.equal(oscThemeSequence(byGuid), "\x1b]11;#300A24\x07\x1b]10;#FFFFFF\x07");
+
+    // 4. 5-column AGY/CDX/CLD vertical battery rail & axis-anchored optical alignment
+    const strip = s => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const railLines = formatVerticalStatusLines("\x1b[32mGemini 9%\x1b[0m │ 5h 01:26 │ 7d 74% ┃ \x1b[32mCodex 100%\x1b[0m │ 5h --:-- │ 7d 43% ┃ \x1b[32mClaude 99%\x1b[0m │ 5h 04:00 │ 7d 5%", 5, 30, { fullWidth: true });
+    assert.ok(railLines.some(l => l.includes("AGY") && !l.includes("[AGY]") && l.includes("38;2;96;165;250m")));
+    assert.ok(railLines.some(l => l.includes("CDX") && !l.includes("[CDX]") && l.includes("97m")));
+    assert.ok(railLines.some(l => l.includes("CLD") && !l.includes("[CLD]") && l.includes("38;2;249;115;22m")));
+    assert.ok(railLines.findIndex(l => l.includes("5h")) < railLines.findIndex(l => l.includes("01:26")));
+    assert.ok(railLines.findIndex(l => l.includes("7d")) < railLines.findIndex(l => l.includes("74%")));
+    const plainRail = railLines.map(strip);
+    // Percentages shift cleanly around center axis col 2 (100% -> 0, 99% -> 1, 9% -> 2)
+    assert.equal(plainRail.find(l => l.includes("100%")), "100%");
+    assert.equal(plainRail.find(l => l.includes("99%")), " 99%");
+    assert.equal(plainRail.find(l => l.includes("9%") && !l.includes("99%")), "  9%");
+    // 5h and 7d stay compact and anchored around center axis col 2
+    assert.equal(plainRail.find(l => l.includes("5h")), " 5h");
+    assert.equal(plainRail.find(l => l.includes("01:26")).indexOf(":"), 2);
+    assert.equal(plainRail.find(l => l.includes("7d")), " 7d");
+    assert.ok(railLines.some(l => l.includes("─")));
+    const vFrame = formatVerticalBarFrame(railLines, 6, 30);
+    assert.ok(vFrame.startsWith("\x1b[?2026h"));
+    assert.equal(shouldAutoExitOnResize({ vertical: true, initialColumns: 22, currentColumns: 24 }), false);
+    assert.equal(shouldAutoExitOnResize({ vertical: true, initialColumns: 22, currentColumns: 90 }), true);
+
+    // 5. Single-pane non-bottom positioned bar lifecycle (stays alive at 1 session, exits at 0)
+    const aliveSingle = evaluateSplitLifecycle({ myTab: "t1", selectedTab: "t1", paneCount: 2, activeAiSessions: 1, singlePaneBar: true, hadAnyAiSession: true });
+    assert.equal(aliveSingle.shouldExit, false);
+    const endedSingle = evaluateSplitLifecycle({ myTab: "t1", selectedTab: "t1", paneCount: 2, activeAiSessions: 0, singlePaneBar: true, hadAnyAiSession: true });
+    assert.equal(endedSingle.shouldExit, true);
+    assert.equal(endedSingle.reason, "ai-sessions-ended");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

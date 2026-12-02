@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { render } from "../bin/ai-battery.js";
-import { stripAnsi, visibleWidth } from "../lib/core/terminal.js";
+import { stripAnsi, truncateMiddleVisible, visibleWidth } from "../lib/core/terminal.js";
 
 const names = ["Codex", "Claude", "Gemini"];
 const results = ["codex", "claude", "antigravity"].map((provider, index) => ({
@@ -83,3 +83,24 @@ test("color and tmux formatting choose the same density as plain text", () => is
     }
   }
 }));
+
+test("narrow fallback guards ok:false, NaN percentages, and small barWidth", () => isolatedConfig(() => {
+  const broken = [
+    { provider: "codex", ok: false, percentRemaining: 42, error: "stale" },
+    { provider: "claude", ok: true, sourceType: "statusline", percentRemaining: Number.NaN }
+  ];
+  const narrow = stripAnsi(draw(broken, 20, { leftPadding: 0 }));
+  assert.equal(narrow, "Codex --% ┃ Claude --%");
+  const smallBar = stripAnsi(draw(results.slice(0, 1), 80, { barWidth: 2, leftPadding: 0 }));
+  assert.match(smallBar, /Codex .*71%/);
+}));
+
+test("truncateMiddleVisible keeps combining marks intact and accounts for supplementary wide chars", () => {
+  const combined = "prefix-e\u0301-middle-a\u0301-suffix";
+  const cut = truncateMiddleVisible(combined, 12);
+  assert.ok(visibleWidth(cut) <= 12, cut);
+  assert.doesNotMatch(cut, /…[\u0300-\u036f]/);
+  const emoji = "🚀folder/漢字/branch-name-long";
+  const cutEmoji = truncateMiddleVisible(emoji, 14);
+  assert.ok(visibleWidth(cutEmoji) <= 14, cutEmoji);
+});

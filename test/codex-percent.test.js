@@ -574,7 +574,9 @@ test("Claude capture keeps pane rate limits on the canonical account snapshot", 
     env: {
       ...process.env,
       HOME: tmpDir,
-      AI_BATTERY_STATE_DIR: stateDir
+      AI_BATTERY_STATE_DIR: stateDir,
+      AI_BATTERY_EXTERNAL_BAR: "",
+      AI_BATTERY_WRAPPED_CLI: ""
     },
     timeout: 5000
   });
@@ -635,7 +637,9 @@ test("Claude status cache reads the canonical global snapshot before newer pane 
     env: {
       ...process.env,
       HOME: tmpDir,
-      AI_BATTERY_STATE_DIR: stateDir
+      AI_BATTERY_STATE_DIR: stateDir,
+      AI_BATTERY_EXTERNAL_BAR: "",
+      AI_BATTERY_WRAPPED_CLI: ""
     },
     timeout: 5000
   });
@@ -2468,7 +2472,7 @@ test("setup codex configures Codex built-in status_line and uninstall restores i
   assert.equal(setupJson.codex.statusLine.changed, true);
   const textSetup = spawnNode([CLI_PATH, "setup", "codex", "--wrap-codex", "--configure-codex-statusline"], { encoding: "utf8", env, timeout: 5000 });
   assert.equal(textSetup.status, 0, textSetup.stderr);
-  assert.match(textSetup.stdout, /status_line: already configured/);
+  assert.match(textSetup.stdout, /status_line: (already configured|이미 설정됨)/);
   const configuredToml = fs.readFileSync(configToml, "utf8");
   assert.equal(codexStatusLineMatches(configuredToml), true);
   assert.match(configuredToml, /"branch-changes", "context-remaining"/);
@@ -2754,7 +2758,9 @@ test("Claude capture output aligns the first and second line starts", (t) => {
       ...process.env,
       HOME: path.join(tmpDir, "home"),
       CODEX_HOME: path.join(tmpDir, ".codex"),
-      AI_BATTERY_STATE_DIR: path.join(tmpDir, "state")
+      AI_BATTERY_STATE_DIR: path.join(tmpDir, "state"),
+      AI_BATTERY_EXTERNAL_BAR: "",
+      AI_BATTERY_WRAPPED_CLI: ""
     },
     timeout: 5000
   });
@@ -2805,7 +2811,9 @@ test("Claude capture can hide the duplicated per-pane usage row", (t) => {
       ...process.env,
       HOME: path.join(tmpDir, "home"),
       CODEX_HOME: path.join(tmpDir, ".codex"),
-      AI_BATTERY_STATE_DIR: path.join(tmpDir, "state")
+      AI_BATTERY_STATE_DIR: path.join(tmpDir, "state"),
+      AI_BATTERY_EXTERNAL_BAR: "",
+      AI_BATTERY_WRAPPED_CLI: ""
     },
     timeout: 5000
   });
@@ -3249,9 +3257,11 @@ test("plain battery bar keeps distinct glyphs when there is no color", () => {
 });
 
 test("narrow statusline keeps every provider instead of truncating the tail", () => {
+  const env = { ...process.env, AI_BATTERY_NO_UPDATE_CHECK: "1" };
   const snapshot = JSON.parse(spawnNode([CLI_PATH, "--json"], {
     encoding: "utf8",
-    timeout: 5000
+    env,
+    timeout: 20000
   }).stdout);
   const providers = snapshot.results.map((entry) => entry.provider);
   // Only meaningful when both providers report on this machine.
@@ -3263,7 +3273,7 @@ test("narrow statusline keeps every provider instead of truncating the tail", ()
     "--bar-width", "10",
     "--max-width", "40",
     "--provider", "all"
-  ], { encoding: "utf8", timeout: 5000 });
+  ], { encoding: "utf8", env, timeout: 20000 });
   const plain = narrow.stdout.replace(/\x1b\[[0-9;]*m/g, "");
   assert.match(plain, /Codex/, "codex core survives narrow width");
   assert.match(plain, /Claude/, "claude core survives narrow width instead of being cut off");

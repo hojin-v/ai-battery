@@ -256,6 +256,29 @@ function Resize-HudToContent {
     Sync-HitFormBounds
     return
   }
+  if ($script:hudHorizontalPanel) {
+    if ($script:hudCustomLayout -eq "rail") {
+      $railSize = Measure-VerticalRailHudSize $script:latestHudTexts
+      $desiredWidth = $railSize.Width
+      $desiredHeight = $railSize.Height
+    } else {
+      $desiredWidth = Measure-HorizontalBrandHudWidth $script:latestHudTexts $font
+      $desiredHeight = Scale-HudValue 34
+    }
+    if (([math]::Abs($form.Width - $desiredWidth) -gt 1) -or ($form.Height -ne $desiredHeight)) {
+      $form.Size = [System.Drawing.Size]::new($desiredWidth, $desiredHeight)
+      $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
+      $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
+      $form.Location = [System.Drawing.Point]::new([int]$newX, [int]$newY)
+      Sync-HitFormBounds
+      Save-HudPositionIfReady
+    }
+    if ($script:horizontalPaintPanel) { $script:horizontalPaintPanel.Invalidate() }
+    if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) {
+      Update-HorizontalDetailPopupBounds
+    }
+    return
+  }
   $contentWidth = 0
   foreach ($name in $script:hudVisibleProviders) {
     $contentWidth = [math]::Max($contentWidth, (Get-HudControlsWidth $script:hudProviderRows[$name].Controls))
@@ -282,9 +305,11 @@ function Resize-HudToContent {
 }
 
 function Show-HudMessage([string]$Message) {
-  $key = "message:$Message|$script:hudScale|$script:hudDarkText"
+  $key = "message:$Message|$script:hudScale|$script:hudDarkText|$script:hudHorizontalPanel"
   if ($script:hudVisualKey -eq $key) { return }
   $script:hudVisualKey = $null
+  $script:latestHudTexts = $null
+  $script:hudHorizontalMessage = $Message
   $codexPrefixLabel.Text = $Message
   $codexPrefixLabel.ForeColor = Get-HudMutedTextColor
   $codexPrefixLabel.Width = (Get-LabelTextWidth $codexPrefixLabel) + (Scale-HudValue 1)
@@ -329,6 +354,12 @@ function Update-HudFromSnapshot($Snapshot) {
 
   try {
     $texts = ConvertTo-HudTexts $Snapshot
+    if ($texts.Rows.Count -eq 0) {
+      Show-HudMessage "No providers enabled"
+      Invalidate-DockedTuiIfChanged $Snapshot
+      Update-HudVisibilityForFullscreen
+      return
+    }
     # Timestamps and fetch metadata do not affect the frame. Keep polling and
     # caching fresh snapshots, but leave an identical screen untouched.
     $visualRows = @($texts.Rows | ForEach-Object {
@@ -336,13 +367,14 @@ function Update-HudFromSnapshot($Snapshot) {
          Running = $_.Parts.Running; Color = $_.Parts.TextColor.ToArgb();
          Reset = $_.Parts.ResetValue; Week = $_.Parts.WeekValue; Extra = $_.Parts.ExtraText }
     })
-    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText } | ConvertTo-Json -Depth 5 -Compress)
+    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText; Layout = $script:hudCustomLayout } | ConvertTo-Json -Depth 5 -Compress)
     if ($script:hudVisualKey -eq $key) {
       Invalidate-DockedTuiIfChanged $Snapshot
       Update-HudVisibilityForFullscreen
       return
     }
     $script:hudVisualKey = $null
+    $script:latestHudTexts = $texts
     $script:codexRowVisible = [bool]$texts.CodexVisible
     $script:claudeRowVisible = [bool]$texts.ClaudeVisible
     $script:hudVisibleProviders = @($texts.Rows | ForEach-Object { $_.Provider })
@@ -427,4 +459,7 @@ $topMostTimer.add_Tick({
 })
 $menuAutoHideTimer = New-Object System.Windows.Forms.Timer
 $menuAutoHideTimer.Interval = 50
-$menuAutoHideTimer.add_Tick({ Update-HudMenuAutoHide })
+$menuAutoHideTimer.add_Tick({
+  Update-HudMenuAutoHide
+  Update-DetailPopupAutoHide
+})

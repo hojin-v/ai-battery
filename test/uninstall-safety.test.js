@@ -10,6 +10,7 @@ import { createIntegrationFiles } from "../lib/core/integration-files.js";
 import { createMacHudPlatform } from "../lib/platforms/macos/hud.js";
 import { windowsAutostartCleanupScript } from "../lib/platforms/windows/autostart-cleanup.js";
 import { codexStatusLineMatches, codexWrapperScript } from "../bin/ai-battery.js";
+import { isWslWtContext } from "../lib/platforms/windows/shared-bar-platform.js";
 
 const CLI = fileURLToPath(new URL("../bin/ai-battery.js", import.meta.url));
 const posix = { skip: process.platform === "win32" };
@@ -134,7 +135,13 @@ for (const targets of [[], ["all"]]) {
     const result = f.run(["setup", ...targets, "--json"]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const setup = JSON.parse(result.stdout);
-    assert.deepEqual(Object.keys(setup).sort(), ["antigravity", "claude", "codex"]);
+    const expected = ["antigravity", "claude", "codex"];
+    if (isWslWtContext(f.env)) expected.push("split");
+    assert.deepEqual(Object.keys(setup).sort(), expected);
+    if (setup.split) {
+      assert.equal(setup.split.backend, "wt-pane");
+      assert.equal(setup.split.helperReady, true);
+    }
     assert.equal(setup.codex.ok, true);
     assert.equal(setup.codex.statusLine.ok, true);
     assert.equal(codexStatusLineMatches(fs.readFileSync(configPath, "utf8")), true);
@@ -294,19 +301,51 @@ test("cleanup removes owned caches and runtimes while retaining unrelated files"
   const f = fixture(t);
   const owned = [
     f.write(path.join(f.state, "config.json"), JSON.stringify(config)),
+    f.write(path.join(f.state, "display-config.json"), JSON.stringify({ version: 1, providers: { codex: true, claude: true, antigravity: true }, providerOrder: ["codex", "claude", "antigravity"] })),
+    f.write(path.join(f.state, "display-config.json.lock"), "abc"),
+    f.write(path.join(f.state, "display-config.json.123.456.abc.tmp"), "{}"),
+    f.write(path.join(f.state, "claude-statusline.json.lock"), "abc"),
     f.write(path.join(f.state, "codex-status-scan-cache.json"), "{}"),
     f.write(path.join(f.state, "codex-status-scan-cache.json.123.456.abc.tmp"), "partial"),
-    f.write(path.join(f.state, "claude-statusline-sessions", "one.json"), '{"provider":"claude"}'),
+    f.write(path.join(f.state, "claude-statusline-sessions", "one.1.json"), '{"provider":"claude"}'),
+    f.write(path.join(f.state, "claude-statusline-sessions", "one.1.json.123.456.abc.tmp"), "partial"),
+    f.write(path.join(f.state, "claude-hud-sessions", "sess.1.json.123.456.tmp"), "partial"),
     f.write(path.join(f.data, "runtimes", "node-v24.21.0-win-x64", "node.exe"), "private display runtime"),
-    f.write(path.join(f.data, "bin", "rowpty.exe"), "private display host")
+    f.write(path.join(f.data, "bin", "rowpty.exe"), "private display host"),
+    f.write(path.join(f.data, "bin", "rowpty.exe.old"), "parked"),
+    f.write(path.join(f.data, "bin", "rowpty.build-99.exe"), "build"),
+    f.write(path.join(f.data, "shared-bars", "123", "window", "bar.json"), "{}")
   ];
   const keep = f.write(path.join(f.state, "notes.txt"), "user notes\n");
+  const foreignDisplay = f.write(path.join(f.data, "display-config.json"), '{"theme":"user-owned"}');
   const result = f.clean([f.state, f.data]);
   assert.deepEqual(result.errors, []);
   for (const file of owned) assert.equal(fs.existsSync(file), false, file);
   assert.equal(fs.readFileSync(keep, "utf8"), "user notes\n");
+  assert.equal(fs.readFileSync(foreignDisplay, "utf8"), '{"theme":"user-owned"}');
   assert.ok(result.retained.includes(keep));
-  assert.equal(fs.existsSync(f.data), false);
+  assert.ok(result.retained.includes(foreignDisplay));
+});
+
+test("setup tmux uses existing XDG tmux.conf instead of clobbering it with ~/.tmux.conf", posix, (t) => {
+  const f = fixture(t);
+  const xdgConf = f.write(path.join(f.env.XDG_CONFIG_HOME, "tmux", "tmux.conf"), "set -g mouse on\n");
+  const setup = f.run(["setup", "tmux", "--json"]);
+  assert.equal(setup.status, 0, setup.stderr + setup.stdout);
+  assert.equal(JSON.parse(setup.stdout).tmux.confPath, xdgConf);
+  assert.equal(fs.existsSync(path.join(f.home, ".tmux.conf")), false);
+  assert.match(fs.readFileSync(xdgConf, "utf8"), /# >>> ai-battery tmux >>>/);
+  const reset = f.run(["reset", "tmux", "--json"]);
+  assert.equal(reset.status, 0, reset.stderr + reset.stdout);
+  assert.equal(fs.readFileSync(xdgConf, "utf8"), "set -g mouse on\n");
+});
+
+test("dangling symlink target fails installManagedText without leaving a ghost recovery record", posix, (t) => {
+  const f = integrationFixture(t);
+  fs.rmSync(f.file, { force: true });
+  fs.symlinkSync(path.join(f.home, "nonexistent-target"), f.file);
+  assert.throws(() => f.manager.installManagedText(f.file, f.block, f.block), /dangling symlink/);
+  assert.deepEqual(f.records(), {});
 });
 
 test("cleanup never traverses symlinks into provider settings or shared roots", posix, (t) => {
@@ -439,7 +478,7 @@ test("reset rejects invalid or misplaced targets without side effects", (t) => {
   }
   const help = f.run(["reset", "--help"]);
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|wt\|all\]/);
+  assert.match(help.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|split\|all\]/);
 });
 
 test("reset accepts direct integration targets and preserves shared caches", (t) => {

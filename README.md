@@ -63,23 +63,26 @@ Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다
 
 Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모두 자체 statusline에 첫 행과 사용량 행을 표시합니다. `setup gemini`는 렌더링 모드를 유지하며 터미널 연동 HUD를 추가하지 않습니다. [agy 렌더링 모드](https://antigravity.google/docs/settings?tab=cli)
 
-Windows Terminal에서는 `ai-battery setup` 후 **같은 탭의 두 pane 이상에서 AI를 실행하면 통합 바가 자동으로 표시**됩니다. 각 AI pane에는 첫 행이 남고, 기존 분할 전체 아래의 얇은 기본 pane에 사용량을 함께 표시합니다. 같은 도구를 여러 pane에서 실행해도 동작합니다. AI가 한 pane에서만 실행 중이면 기존 두 행을 유지합니다.
+Windows Terminal에서는 Windows·WSL 각각 `ai-battery setup` 후 **같은 탭의 두 pane 이상에서 AI를 실행하면 통합 바가 자동으로 표시**됩니다. 각 AI pane에는 첫 행이 남고, 터미널 창 가장자리의 얇은 공통 바에 사용량을 함께 표시합니다. 별도 탭이나 분할 pane을 만들지 않아 작업 pane의 너비와 입력 포커스를 유지합니다. 같은 도구를 여러 pane에서 실행하거나 Windows와 WSL을 함께 사용해도 동작합니다.
 
-분할을 닫거나 AI를 종료해 실행 중인 AI pane이 하나 이하로 줄면 바가 자동으로 닫히고 개별 표시로 복귀합니다. 분할 관리는 Windows Terminal이 그대로 담당합니다. 명령 팔레트(Ctrl+Shift+P)의 **AI Battery: Attach shared status bar**로 직접 표시할 수도 있습니다.
+분할을 닫거나 AI를 종료해 실행 중인 AI pane이 하나 이하로 줄면 바가 자동으로 닫히고 개별 표시로 복귀합니다. 통합 바는 실행 중인 pane의 터미널 프로필 색상을 따르며, 다른 탭을 선택하거나 창을 최소화하면 숨겨집니다. 명령 팔레트(Ctrl+Shift+P)의 **AI Battery: Attach shared status bar**는 기존 전용 pane 방식을 수동으로 실행합니다.
 
 ```powershell
-ai-battery wt          # 통합 바가 있는 새 탭
-ai-battery wt --attach # 기존 분할에 붙이는 방법 안내
+ai-battery split        # 분할 화면 통합 바 상태 확인
+ai-battery split manual # 자동 표시 끄기 (수동 유지)
+ai-battery split off    # 통합 바 끄기 (각 pane 개별 표시)
+ai-battery config --position left  # 개별 상태바: bottom/top/left/right
+ai-battery split top               # 통합 바의 위치만 별도 지정
 ```
 
-Windows Terminal은 pane 높이를 최소 두 셀로 제한하므로 사용량은 한 행에, 나머지 행은 비워 표시합니다. Windows 네이티브 Codex·Claude·Gemini가 통합 대상이며, WSL pane의 중복 행은 tmux로 통합합니다.
+위치 변경 후 새 AI 세션부터 적용됩니다. Claude·Gemini는 setup이 설치한 실행 래퍼가 PATH에 반영되도록 새 셸을 열어 주세요. Linux·macOS·WSL의 tmux 공통 행은 위·아래 위치를 지원하며, 좌우 설정은 하단으로 표시합니다. 기존 전용 pane 방식은 `AI_BATTERY_SPLIT_BACKEND=wt-pane`으로 선택할 수 있습니다.
 
 ## 운영체제별 UI
 
 | 환경 | 터미널 안 | 데스크톱 HUD |
 | --- | --- | --- |
-| Windows | 각 pane의 첫 행과 공통 하단 pane, 또는 도구별 두 행 | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
-| WSL | 터미널 하단 배터리 행·statusline, tmux 공통 행 | Windows 데스크톱에 같은 floating HUD |
+| Windows | 위치 설정 가능한 상태바·분할 공통 바 | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
+| WSL | 위치 설정 가능한 상태바·Windows Terminal 공통 바·tmux 공통 행 | Windows 데스크톱에 같은 floating HUD |
 | Linux | 터미널 하단 배터리 행·statusline, tmux 공통 행 | GNOME 상단 패널과 상세 메뉴. 다른 데스크톱은 StatusNotifier 패널 |
 | macOS | 터미널 하단 배터리 행·statusline, tmux 공통 행 | 상단 메뉴바에 로고·짧은 배터리·퍼센트, 클릭하면 상세 메뉴 |
 

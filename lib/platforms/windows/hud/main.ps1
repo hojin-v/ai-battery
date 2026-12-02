@@ -1,8 +1,8 @@
 param(
   [int]$Interval = 2,
   [string]$Position = $(if ($env:AI_BATTERY_HUD_POSITION) { $env:AI_BATTERY_HUD_POSITION } elseif ($env:CLAUDEX_BATTERY_HUD_POSITION) { $env:CLAUDEX_BATTERY_HUD_POSITION } else { "saved" }),
-  [ValidateSet("tray", "statusline", "floating")]
-  [string]$Mode = $(if ($env:AI_BATTERY_HUD_MODE) { $env:AI_BATTERY_HUD_MODE } elseif ($env:CLAUDEX_BATTERY_HUD_MODE) { $env:CLAUDEX_BATTERY_HUD_MODE } else { "floating" }),
+  [ValidateSet("tray", "statusline", "floating", "icon", "rail", "horizontal")]
+  [string]$Mode = $(if ($env:AI_BATTERY_HUD_MODE) { $env:AI_BATTERY_HUD_MODE } elseif ($env:CLAUDEX_BATTERY_HUD_MODE) { $env:CLAUDEX_BATTERY_HUD_MODE } else { "icon" }),
   [string]$BatteryCommand = $(if ($env:AI_BATTERY_COMMAND) { $env:AI_BATTERY_COMMAND } elseif ($env:CLAUDEX_BATTERY_COMMAND) { $env:CLAUDEX_BATTERY_COMMAND } else { "ai-battery --json" }),
   [string]$BatteryCommandBase64 = "",
   [string]$InitialJsonBase64 = "",
@@ -130,25 +130,44 @@ function Remove-HudDockHostMarker {
   } catch { }
 }
 
+function Test-HudMutexRunning([string]$MutexName = "Local\AiBatteryHud") {
+  try {
+    $mutex = [System.Threading.Mutex]::OpenExisting($MutexName)
+    $mutex.Dispose()
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 function Request-HudStop {
+  if ($DockWindowHandle -eq 0 -and -not (Test-HudMutexRunning)) {
+    return $false
+  }
   $requestPath = Get-HudDockRequestPath
   try {
     $request = @{ stop = $true; at = [datetime]::UtcNow.ToString("o") } | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText($requestPath, $request, [System.Text.UTF8Encoding]::new($false))
   } catch {
-    return
+    return $false
   }
 
   for ($wait = 0; $wait -lt 40; $wait += 1) {
     Start-Sleep -Milliseconds 150
-    if (-not (Test-Path -LiteralPath $requestPath)) { return }
+    if (-not (Test-Path -LiteralPath $requestPath)) { return $true }
+    if ($DockWindowHandle -eq 0 -and -not (Test-HudMutexRunning)) {
+      Remove-Item -LiteralPath $requestPath -Force -ErrorAction SilentlyContinue
+      return $true
+    }
   }
   Remove-Item -LiteralPath $requestPath -Force -ErrorAction SilentlyContinue
+  return $true
 }
 
 if ($StopExisting) {
-  Request-HudStop
-  Start-Sleep -Milliseconds 400
+  if (Request-HudStop) {
+    Start-Sleep -Milliseconds 400
+  }
   Stop-ExistingHudProcesses
   if (-not $Once) {
     exit 0
@@ -255,7 +274,20 @@ function Get-HudSnapshotPath {
     Join-Path $env:TEMP "ai-battery"
   }
   New-Item -ItemType Directory -Force -Path $root | Out-Null
-  return Join-Path $root "hud-snapshot-$(Get-HudSourceId).json"
+  return Join-Path $root "hud-snapshot.json"
+}
+
+function Get-HudSnapshotCandidatePaths {
+  $root = if ($env:LOCALAPPDATA) {
+    Join-Path $env:LOCALAPPDATA "ai-battery"
+  } else {
+    Join-Path $env:TEMP "ai-battery"
+  }
+  return @(
+    (Join-Path $root "hud-snapshot.json"),
+    (Join-Path $root "hud-snapshot-windows.json"),
+    (Join-Path $root "hud-snapshot-wsl.json")
+  )
 }
 
 function Get-LegacyHudStatePath {
@@ -272,17 +304,29 @@ $script:hudAnchorY = "top"
 $script:codexRowVisible = $true
 $script:claudeRowVisible = $true
 
+function Write-HudTextAtomic([string]$Path, [string]$Text) {
+  $dir = Split-Path -Parent $Path
+  if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $tempPath = "$Path.$PID.$([guid]::NewGuid().ToString('N').Substring(0, 8).ToLowerInvariant()).tmp"
+  try {
+    [System.IO.File]::WriteAllText($tempPath, $Text, [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $tempPath -Destination $Path -Force
+  } catch {
+    Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+    throw
+  }
+}
+
 function Signal-HudReady {
   if ([string]::IsNullOrWhiteSpace($ReadyPath)) { return }
   try {
-    $dir = Split-Path -Parent $ReadyPath
-    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    @{
+    $payload = @{
       Ready = $true
       Pid = $PID
       At = [datetime]::UtcNow.ToString("o")
       Mode = $Mode
-    } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -Path $ReadyPath
+    } | ConvertTo-Json -Compress
+    Write-HudTextAtomic $ReadyPath $payload
   } catch {
     # Readiness is diagnostic only.
   }
@@ -317,12 +361,13 @@ function Write-HudPosition($Point) {
       $width = [int]$form.Width
       $height = [int]$form.Height
     }
-    @{
+    $payload = @{
       X = [int]$Point.X
       Y = [int]$Point.Y
       Width = $width
       Height = $height
-    } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -Path (Get-HudStatePath)
+    } | ConvertTo-Json -Compress
+    Write-HudTextAtomic (Get-HudStatePath) $payload
   } catch {
     # Position persistence is helpful but not required for the HUD to run.
   }
@@ -338,17 +383,25 @@ function Get-SnapshotAgeSeconds($Snapshot) {
 }
 
 function Read-HudSnapshot {
-  try {
-    $path = Get-HudSnapshotPath
-    if (-not (Test-Path $path)) { return $null }
-    $snapshot = Get-Content $path -Raw | ConvertFrom-Json
-    $age = Get-SnapshotAgeSeconds $snapshot
-    $maxAge = if ($env:AI_BATTERY_HUD_CACHE_SECONDS) { [int]$env:AI_BATTERY_HUD_CACHE_SECONDS } else { 900 }
-    if ($null -ne $age -and $age -le $maxAge) { return $snapshot }
-  } catch {
-    # Cached data is optional.
+  $maxAge = if ($env:AI_BATTERY_HUD_CACHE_SECONDS) { [int]$env:AI_BATTERY_HUD_CACHE_SECONDS } else { 900 }
+  $best = $null
+  $bestTime = [datetime]::MinValue
+  foreach ($path in (Get-HudSnapshotCandidatePaths)) {
+    try {
+      if (-not (Test-Path -LiteralPath $path)) { continue }
+      $snapshot = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+      $age = Get-SnapshotAgeSeconds $snapshot
+      if ($null -eq $age -or $age -gt $maxAge) { continue }
+      $generated = ([datetime]$snapshot.generatedAt).ToUniversalTime()
+      if ($generated -ge $bestTime) {
+        $best = $snapshot
+        $bestTime = $generated
+      }
+    } catch {
+      # Cached data is optional.
+    }
   }
-  return $null
+  return $best
 }
 
 function Read-InitialHudSnapshot {
@@ -366,7 +419,8 @@ function Write-HudSnapshot($Snapshot) {
   try {
     if (-not $Snapshot) { return }
     $Snapshot | Add-Member -NotePropertyName "hudSource" -NotePropertyValue (Get-HudSourceId) -Force
-    $Snapshot | ConvertTo-Json -Depth 20 -Compress | Set-Content -Encoding UTF8 -Path (Get-HudSnapshotPath)
+    $payload = $Snapshot | ConvertTo-Json -Depth 20 -Compress
+    Write-HudTextAtomic (Get-HudSnapshotPath) $payload
   } catch {
     # The HUD can still run without a warm-start cache.
   }
@@ -458,6 +512,9 @@ if ($Mode -eq "tray") {
       Set-SingleNotifyIcon $texts
       $script:lastBalloonText = $lines -join "`n"
     } catch {
+      $codexRow.Host.Visible = $true
+      $claudeRow.Host.Visible = $true
+      $antigravityRow.Host.Visible = $false
       Set-StatusMenuRow $codexRow @{
         Prefix = "Codex  "
         Percent = $null
@@ -465,6 +522,7 @@ if ($Mode -eq "tray") {
         ResetText = ""
         WeekText = ""
         ExtraText = "unavailable"
+        Running = $false
         TextColor = [System.Drawing.Color]::FromArgb(255, 92, 92)
       }
       Set-StatusMenuRow $claudeRow @{
@@ -474,6 +532,7 @@ if ($Mode -eq "tray") {
         ResetText = ""
         WeekText = ""
         ExtraText = ""
+        Running = $false
         TextColor = [System.Drawing.Color]::FromArgb(145, 145, 145)
       }
       $newIcon = New-SingleBatteryTrayIcon $null
@@ -519,6 +578,10 @@ if ($Mode -eq "tray") {
 }
 
 $script:dockTuiStatusline = ($DockWindowHandle -ne 0)
+$script:hudCustomLayout = if ($script:dockTuiStatusline) { "dock" } elseif ($Mode -eq "rail") { "rail" } elseif (@("icon", "horizontal") -contains $Mode) { "icon" } else { "stack" }
+$script:hudHorizontalPanel = ($script:hudCustomLayout -eq "icon") -or ($script:hudCustomLayout -eq "rail")
+$script:latestHudTexts = $null
+$script:hudHorizontalMessage = "AI Battery starting..."
 $script:dockPlacementMode = $DockPlacement
 $script:dockStripHeight = if ($script:dockTuiStatusline) { Scale-HudValue 20 } else { 0 }
 $script:dockJoinOverlap = if ($script:dockTuiStatusline -and $script:dockPlacementMode -eq "bottom") { [math]::Max(1, (Scale-HudValue 8)) } else { 0 }
@@ -534,9 +597,9 @@ $form.Text = "AI Battery"
 $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
 $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
 $form.Width = Scale-HudValue $Width
-$form.Height = if ($script:dockTuiStatusline) { $script:dockStripHeight + $script:dockJoinOverlap } elseif ($Mode -eq "floating") { Scale-HudValue 44 } elseif ($Mode -eq "statusline") { Scale-HudValue 44 } else { Scale-HudValue 54 }
-$script:hudTwoRowHeight = $form.Height
-$script:hudOneRowHeight = [math]::Max((Scale-HudValue 20), $form.Height - (Scale-HudValue 18))
+$form.Height = if ($script:dockTuiStatusline) { $script:dockStripHeight + $script:dockJoinOverlap } elseif ($script:hudHorizontalPanel) { Scale-HudValue 34 } elseif ($Mode -eq "floating") { Scale-HudValue 44 } elseif ($Mode -eq "statusline") { Scale-HudValue 44 } else { Scale-HudValue 54 }
+$script:hudTwoRowHeight = Scale-HudValue 44
+$script:hudOneRowHeight = [math]::Max((Scale-HudValue 20), $script:hudTwoRowHeight - (Scale-HudValue 18))
 $form.TopMost = ($DockWindowHandle -eq 0)
 $form.ShowInTaskbar = $false
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
@@ -545,11 +608,13 @@ $script:hudTransparentSurface = if ($script:dockTuiStatusline) { $false } else {
 $script:hudContrastBackdrop = Test-HudContrastBackdrop
 $script:hudChromeBackColor = if ($script:dockTuiStatusline) {
   [System.Drawing.Color]::FromArgb(12, 12, 12)
+} elseif ($script:hudDarkText) {
+  [System.Drawing.Color]::FromArgb(244, 244, 248)
 } else {
   [System.Drawing.Color]::FromArgb(24, 24, 24)
 }
 if ($script:hudTransparentSurface) {
-  $transparentBackColor = if ($script:hudDarkText -and (-not $script:hudContrastBackdrop)) {
+  $transparentBackColor = if ($script:hudDarkText) {
     [System.Drawing.Color]::FromArgb(254, 254, 254)
   } else {
     [System.Drawing.Color]::FromArgb(18, 18, 18)
@@ -559,10 +624,10 @@ if ($script:hudTransparentSurface) {
 } else {
   $form.BackColor = $script:hudChromeBackColor
 }
-$script:hudSurfaceBackColor = if ($script:hudContrastBackdrop -or (-not $script:hudTransparentSurface)) {
-  $script:hudChromeBackColor
-} else {
+$script:hudSurfaceBackColor = if ($script:hudTransparentSurface) {
   $form.BackColor
+} else {
+  $script:hudChromeBackColor
 }
 $form.Opacity = if ($script:dockTuiStatusline) {
   1.0
@@ -607,7 +672,7 @@ $panel.ColumnCount = 1
 $panel.GrowStyle = [System.Windows.Forms.TableLayoutPanelGrowStyle]::FixedSize
 $panel.Padding = if ($script:dockTuiStatusline) {
   New-HudPadding 8 2 2 2
-} elseif ($Mode -eq "floating" -or $Mode -eq "statusline") {
+} elseif (@("floating", "statusline", "icon", "rail", "horizontal") -contains $Mode) {
   New-HudPadding 6 4 2 3
 } else {
   New-HudPadding 10 7 10 6
@@ -750,9 +815,13 @@ function Get-TuiProviderDisplayValues($Result, [string]$Name, [int]$BarWidth, [b
     Secondary = ""
   }
   if ($ShowWindows -and $Result -and $Result.primary) {
-    $values.Primary = "$(Get-WindowText $Result.primary.windowMinutes)  $(Get-ResetClock $Result.primary)"
+    $primaryLabel = Get-WindowText $Result.primary.windowMinutes
+    if ($Result.provider -eq "antigravity" -and -not $Result.primary.windowMinutes -and $Result.primary.id) {
+      $primaryLabel = [string]$Result.primary.id
+    }
+    $values.Primary = "$primaryLabel  $(Get-ResetClock $Result.primary)"
   }
-  if ($ShowWindows -and -not $PrimaryOnly -and $Result -and $Result.secondary) {
+  if ($ShowWindows -and -not $PrimaryOnly -and $Result -and $Result.secondary -and $null -ne $Result.secondary.remainingPercent) {
     $values.Secondary = "$(Get-WindowText $Result.secondary.windowMinutes)  $([int]$Result.secondary.remainingPercent)%"
     if ($Result.secondary.remainingPercent -le 10 -and -not $Result.secondary.resetPassed) {
       $values.Secondary += " $(Get-ResetClock $Result.secondary)"
@@ -878,7 +947,11 @@ function Get-DockedTuiRenderKey($Snapshot) {
     $name = $result.provider
     if (-not $result) { $parts += "$name`:missing"; continue }
     $primary = if ($result.primary) {
-      "$(Get-WindowText $result.primary.windowMinutes):$(Get-ResetClock $result.primary)"
+      $primaryLabel = Get-WindowText $result.primary.windowMinutes
+      if ($result.provider -eq "antigravity" -and -not $result.primary.windowMinutes -and $result.primary.id) {
+        $primaryLabel = [string]$result.primary.id
+      }
+      "${primaryLabel}:$(Get-ResetClock $result.primary)"
     } else { "" }
     $secondary = if ($result.secondary) {
       "$($result.secondary.windowMinutes):$($result.secondary.remainingPercent):$($result.secondary.resetPassed):$(Get-ResetClock $result.secondary)"
@@ -984,6 +1057,29 @@ $menu.AutoClose = $true
 $script:hudMenuOpenedAt = [datetime]::UtcNow
 $script:hudMenuLastInsideAt = [datetime]::UtcNow
 $script:hudMenuReadyForOutsideClick = $false
+$toggleLayoutItem = $null
+if (-not $script:dockTuiStatusline) {
+  $setHudLayout = {
+    param([string]$NextLayout)
+    $script:hudCustomLayout = $NextLayout
+    $script:hudHorizontalPanel = ($NextLayout -eq "icon" -or $NextLayout -eq "rail")
+    if ($script:horizontalPaintPanel) {
+      $script:horizontalPaintPanel.Visible = $script:hudHorizontalPanel
+      $panel.Visible = -not $script:hudHorizontalPanel
+      if ($script:hudHorizontalPanel) { $script:horizontalPaintPanel.BringToFront(); $script:horizontalPaintPanel.Invalidate() }
+      else { Hide-HorizontalDetailPopup; $panel.BringToFront() }
+    }
+    $script:hudVisualKey = $null
+    Update-HudFromSnapshot $script:latestSnapshot
+  }
+  $iconModeItem = $menu.Items.Add("Icon Panel")
+  $iconModeItem.add_Click({ & $setHudLayout "icon" })
+  $railModeItem = $menu.Items.Add("Rail Panel")
+  $railModeItem.add_Click({ & $setHudLayout "rail" })
+  $stackModeItem = $menu.Items.Add("Stack Panel")
+  $stackModeItem.add_Click({ & $setHudLayout "stack" })
+  $menu.Items.Add("-") | Out-Null
+}
 $exitItem = $menu.Items.Add("Exit")
 $exitItem.add_Click({ $form.Close() })
 $menu.add_Opened({
@@ -1017,6 +1113,7 @@ $claudeRow.ContextMenuStrip = $menu
 $providerDivider.ContextMenuStrip = $menu
 $script:dockCombinedRow = $null
 $script:dockTuiPaintPanel = $null
+$script:horizontalPaintPanel = $null
 if ($script:dockTuiStatusline) {
   $script:dockTuiPaintPanel = New-Object System.Windows.Forms.Panel
   $script:dockTuiPaintPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -1039,11 +1136,29 @@ if ($script:dockTuiStatusline) {
   $panel.Controls.Add($codexRow, 0, 0) | Out-Null
   $panel.Controls.Add($claudeRow, 0, 1) | Out-Null
   $panel.Controls.Add($antigravityRow, 0, 2) | Out-Null
+  $script:horizontalPaintPanel = New-Object System.Windows.Forms.Panel
+  Enable-HudDoubleBuffering $script:horizontalPaintPanel
+  $script:horizontalPaintPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
+  $script:horizontalPaintPanel.Margin = [System.Windows.Forms.Padding]::new(0)
+  $script:horizontalPaintPanel.BackColor = $script:hudSurfaceBackColor
+  $script:horizontalPaintPanel.ContextMenuStrip = $menu
+  $script:horizontalPaintPanel.Visible = $script:hudHorizontalPanel
+  $panel.Visible = -not $script:hudHorizontalPanel
+  $script:horizontalPaintPanel.add_Paint({
+    param($sender, $event)
+    if ($script:hudCustomLayout -eq "rail") {
+      Draw-VerticalRailHud $event.Graphics $sender.Width $sender.Height $script:latestHudTexts
+    } else {
+      Draw-HorizontalBrandHud $event.Graphics $sender.Width $sender.Height $script:latestHudTexts $font
+    }
+  })
 }
 if ($script:dockTuiStatusline) {
   $form.Controls.Add($script:dockTuiPaintPanel)
 } else {
   $form.Controls.Add($panel)
+  $form.Controls.Add($script:horizontalPaintPanel)
+  if ($script:hudHorizontalPanel) { $script:horizontalPaintPanel.BringToFront() }
 }
 
 $hitForm = $null
@@ -1115,13 +1230,127 @@ function Show-HitForm {
   [AiBatteryNative]::SetWindowLong($hitForm.Handle, [AiBatteryNative]::GWL_EXSTYLE, $style) | Out-Null
 }
 
+$script:detailPopupForm = $null
+$script:detailPopupOpenedAt = [datetime]::MinValue
+$script:detailPopupReadyForOutsideClick = $false
+
+function Hide-HorizontalDetailPopup {
+  $script:detailPopupReadyForOutsideClick = $false
+  if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) {
+    $script:detailPopupForm.Hide()
+  }
+}
+
+function Update-DetailPopupAutoHide {
+  if (-not $script:detailPopupForm -or $script:detailPopupForm.IsDisposed -or -not $script:detailPopupForm.Visible) { return }
+  $now = [datetime]::UtcNow
+  $buttons = [System.Windows.Forms.Control]::MouseButtons
+  if (-not $script:detailPopupReadyForOutsideClick) {
+    if ($buttons -eq [System.Windows.Forms.MouseButtons]::None -and ($now - $script:detailPopupOpenedAt).TotalMilliseconds -ge 150) {
+      $script:detailPopupReadyForOutsideClick = $true
+    }
+    return
+  }
+  if (([AiBatteryNative]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0) {
+    Hide-HorizontalDetailPopup
+    return
+  }
+  if ($buttons -ne [System.Windows.Forms.MouseButtons]::None) {
+    $point = [System.Windows.Forms.Cursor]::Position
+    $insidePopup = Test-PointInBounds $script:detailPopupForm.Bounds $point
+    $insideHud = Test-PointInBounds $form.Bounds $point
+    if ($hitForm -and -not $hitForm.IsDisposed) {
+      $insideHud = $insideHud -or (Test-PointInBounds $hitForm.Bounds $point)
+    }
+    if (-not $insidePopup -and -not $insideHud) {
+      Hide-HorizontalDetailPopup
+    }
+  }
+}
+
+function Update-HorizontalDetailPopupBounds {
+  if (-not $script:detailPopupForm -or $script:detailPopupForm.IsDisposed) { return }
+  $size = Get-HorizontalDetailCardSize $script:latestHudTexts
+  $script:detailPopupForm.Size = $size
+  $screen = [System.Windows.Forms.Screen]::FromControl($form)
+  $work = $screen.WorkingArea
+  $gap = Scale-HudValue 6
+  $x = $form.Left + [int][math]::Floor(($form.Width - $size.Width) / 2)
+  $x = [math]::Max($work.Left + $gap, [math]::Min($work.Right - $size.Width - $gap, $x))
+  $y = $form.Bottom + $gap
+  if (($y + $size.Height) -gt ($work.Bottom - $gap)) {
+    $y = $form.Top - $size.Height - $gap
+  }
+  $y = [math]::Max($work.Top + $gap, [math]::Min($work.Bottom - $size.Height - $gap, $y))
+  $script:detailPopupForm.Location = [System.Drawing.Point]::new([int]$x, [int]$y)
+  $regionPath = New-RoundedRectPath ([single]0) ([single]0) ([single]$size.Width) ([single]$size.Height) ([single](Scale-HudValue 10))
+  try {
+    $oldRegion = $script:detailPopupForm.Region
+    $script:detailPopupForm.Region = [System.Drawing.Region]::new($regionPath)
+    if ($oldRegion) { $oldRegion.Dispose() }
+  } finally {
+    $regionPath.Dispose()
+  }
+  $script:detailPopupForm.Invalidate()
+}
+
+function Toggle-HorizontalDetailPopup {
+  if (-not $script:hudHorizontalPanel) { return }
+  if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) {
+    Hide-HorizontalDetailPopup
+    return
+  }
+  if (-not $script:detailPopupForm -or $script:detailPopupForm.IsDisposed) {
+    $popup = New-Object System.Windows.Forms.Form
+    Enable-HudDoubleBuffering $popup
+    $popup.Text = "AI Battery Details"
+    $popup.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $popup.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $popup.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $popup.ShowInTaskbar = $false
+    $popup.TopMost = $true
+    $popup.BackColor = [System.Drawing.Color]::FromArgb(38, 38, 43)
+    $popup.add_Paint({
+      param($sender, $event)
+      Draw-HorizontalDetailCard $event.Graphics $sender.Width $sender.Height $script:latestHudTexts
+    })
+    $popup.add_MouseClick({
+      param($sender, $event)
+      if ($event.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+      $rects = Get-HorizontalDetailFooterRects $sender.Width $sender.Height
+      $pt = [System.Drawing.Point]::new($event.X, $event.Y)
+      if ($rects.Refresh.Contains($pt)) {
+        try { Start-SnapshotFetch } catch { }
+        $sender.Invalidate()
+      } elseif ($rects.Quit.Contains($pt)) {
+        Hide-HorizontalDetailPopup
+        $form.Close()
+      }
+    })
+    $script:detailPopupForm = $popup
+  }
+  Update-HorizontalDetailPopupBounds
+  $script:detailPopupOpenedAt = [datetime]::UtcNow
+  $script:detailPopupReadyForOutsideClick = $false
+  $script:detailPopupForm.Show()
+  $popupStyle = [AiBatteryNative]::GetWindowLong($script:detailPopupForm.Handle, [AiBatteryNative]::GWL_EXSTYLE)
+  $popupStyle = $popupStyle -bor [AiBatteryNative]::WS_EX_TOOLWINDOW -bor [AiBatteryNative]::WS_EX_NOACTIVATE
+  [AiBatteryNative]::SetWindowLong($script:detailPopupForm.Handle, [AiBatteryNative]::GWL_EXSTYLE, $popupStyle) | Out-Null
+  $swpFlags = [AiBatteryNative]::SWP_NOMOVE -bor [AiBatteryNative]::SWP_NOSIZE -bor [AiBatteryNative]::SWP_NOACTIVATE -bor [AiBatteryNative]::SWP_SHOWWINDOW
+  [AiBatteryNative]::SetWindowPos($script:detailPopupForm.Handle, [AiBatteryNative]::HWND_TOPMOST, 0, 0, 0, 0, $swpFlags) | Out-Null
+}
+
 $dragging = $false
 $dragOffset = [System.Drawing.Point]::new(0, 0)
+$script:dragStartScreen = [System.Drawing.Point]::new(0, 0)
+$script:dragMoved = $false
 $mouseDown = {
   param($sender, $event)
   if ($event.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
     $script:dragging = $true
+    $script:dragMoved = $false
     $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
+    $script:dragStartScreen = $screenPoint
     $script:dragOffset = [System.Drawing.Point]::new(
       ($screenPoint.X - $form.Location.X),
       ($screenPoint.Y - $form.Location.Y)
@@ -1132,13 +1361,27 @@ $mouseMove = {
   param($sender, $event)
   if ($script:dragging) {
     $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
-    $form.Location = [System.Drawing.Point]::new(($screenPoint.X - $script:dragOffset.X), ($screenPoint.Y - $script:dragOffset.Y))
-    Sync-HitFormBounds
+    if ((-not $script:dragMoved) -and (([math]::Abs($screenPoint.X - $script:dragStartScreen.X) -ge 4) -or ([math]::Abs($screenPoint.Y - $script:dragStartScreen.Y) -ge 4))) {
+      $script:dragMoved = $true
+      Hide-HorizontalDetailPopup
+    }
+    if ($script:dragMoved) {
+      $form.Location = [System.Drawing.Point]::new(($screenPoint.X - $script:dragOffset.X), ($screenPoint.Y - $script:dragOffset.Y))
+      Sync-HitFormBounds
+    }
   }
 }
 $mouseUp = {
+  param($sender, $event)
+  $wasDragging = $script:dragging
+  $wasMoved = $script:dragMoved
   $script:dragging = $false
-  if ($canMove) {
+  $script:dragMoved = $false
+  if ($wasDragging -and (-not $wasMoved) -and $script:hudHorizontalPanel) {
+    Toggle-HorizontalDetailPopup
+    return
+  }
+  if ($canMove -and $wasMoved) {
     Set-HudAnchorFromPlacement $form.Location ([Nullable[int]]$form.Width) ([Nullable[int]]$form.Height)
     Write-HudPosition $form.Location
     Ensure-HudTopMost
@@ -1146,7 +1389,7 @@ $mouseUp = {
 }
 # A docked HUD is glued to its terminal window; dragging and position saving
 # are floating-mode concepts.
-$canMove = ($DockWindowHandle -eq 0) -and ($Movable -or (($Mode -eq "floating") -and (-not $Locked)))
+$canMove = ($DockWindowHandle -eq 0) -and ($Movable -or ((@("floating", "icon", "rail", "horizontal") -contains $Mode) -and (-not $Locked)))
 $script:positionSaveReady = $false
 $script:hudHiddenForFullscreen = $false
 
@@ -1158,6 +1401,7 @@ function Save-HudPositionIfReady {
 
 if ($canMove) {
   $dragControls = @($form, $panel, $codexRow, $claudeRow, $antigravityRow) + $codexHudControls + $claudeHudControls + $antigravityHudControls
+  if ($script:horizontalPaintPanel) { $dragControls += $script:horizontalPaintPanel }
   if ($hitForm) { $dragControls += $hitForm }
   foreach ($control in $dragControls) {
     $control.add_MouseDown($mouseDown)
@@ -1337,6 +1581,10 @@ $form.add_FormClosed({
   }
   $font.Dispose()
   $symbolFont.Dispose()
+  if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed) {
+    $script:detailPopupForm.Close()
+    $script:detailPopupForm.Dispose()
+  }
   if ($hitForm -and -not $hitForm.IsDisposed) {
     $hitForm.Close()
     $hitForm.Dispose()

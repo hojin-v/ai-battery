@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import re
 import shutil
@@ -130,7 +131,7 @@ def infer_provider(command):
         return "codex"
     if any("claude" in name for name in names) or "@anthropic-ai/claude-code" in joined:
         return "claude"
-    if any(name in ("agy", "agy.exe", "agy.cmd") for name in names):
+    if any(name in ("agy", "agy.exe", "agy.cmd", "agy.js", "agy.mjs", "agy.cjs") for name in names):
         return "antigravity"
     return "all"
 
@@ -199,13 +200,394 @@ def fit_ansi(text, width):
     return "".join(output)
 
 
+def slice_ansi(text, start_col, width):
+    if start_col <= 0:
+        return fit_ansi(text, width)
+    output = []
+    pending_sgr = []
+    emitted_prefix = False
+    col = 0
+    cells = 0
+    for token in ANSI_RE.split(text):
+        if token.startswith("\x1b"):
+            if SGR_RE.fullmatch(token):
+                if col < start_col:
+                    if token in ("\x1b[0m", "\x1b[m"):
+                        pending_sgr.clear()
+                    else:
+                        pending_sgr.append(token)
+                else:
+                    output.append(token)
+            continue
+        for char in token:
+            category = unicodedata.category(char)
+            if category in ("Cc", "Cs"):
+                continue
+            char_width = 0 if category in ("Mn", "Me", "Cf") else (
+                2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+            )
+            if col + char_width <= start_col:
+                col += char_width
+                continue
+            if not emitted_prefix:
+                if pending_sgr:
+                    output.extend(pending_sgr)
+                emitted_prefix = True
+            if col < start_col and col + char_width > start_col:
+                if cells + 1 > width:
+                    return "".join(output)
+                output.append(" ")
+                cells += 1
+                col += char_width
+                continue
+            if cells + char_width > width:
+                return "".join(output)
+            output.append(char)
+            cells += char_width
+            col += char_width
+    return "".join(output)
+
+
+def normalize_bar_position(pos):
+    val = str(pos or "").strip().lower()
+    if val in ("top", "up", "t"):
+        return "top"
+    if val in ("left", "l"):
+        return "left"
+    if val in ("right", "r"):
+        return "right"
+    if val in ("bottom", "down", "b"):
+        return "bottom"
+    return None
+
+
+def display_config_candidates():
+    candidates = []
+    for key in ("AI_BATTERY_SHARED_USAGE_STATE_DIR", "AI_BATTERY_WINDOWS_STATE_DIR", "AI_BATTERY_STATE_DIR"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            candidates.append(os.path.join(val, "display-config.json"))
+    home = os.path.expanduser("~")
+    win_cache = os.path.join(home, ".local", "state", "ai-battery", "windows-state-dir")
+    try:
+        with open(win_cache, "r", encoding="utf-8") as f:
+            win_dir = f.read().strip()
+            if win_dir:
+                candidates.append(os.path.join(win_dir, "display-config.json"))
+    except OSError:
+        pass
+    candidates.append(os.path.join(home, ".local", "state", "ai-battery", "display-config.json"))
+    return candidates
+
+
+def read_bar_position():
+    override = (os.environ.get("AI_BATTERY_BAR_POSITION") or "").strip()
+    if override:
+        return normalize_bar_position(override) or "bottom"
+    # Use the same config precedence as native Windows and statusline hooks.
+    node = os.environ.get("AI_BATTERY_NODE")
+    if not node or not os.path.isfile(node) or not os.access(node, os.X_OK):
+        node = shutil.which("node")
+    reader = os.path.join(SCRIPT_DIR, "terminal-compositor.js")
+    if node and os.path.isfile(reader):
+        try:
+            result = subprocess.run([node, reader, "--bar-position"], capture_output=True, text=True, timeout=5)
+            pos = normalize_bar_position(result.stdout) if result.returncode == 0 else None
+            if pos:
+                return pos
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for path in display_config_candidates():
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            pos = normalize_bar_position(data.get("barPosition"))
+            if pos:
+                return pos
+        except (OSError, ValueError, TypeError):
+            continue
+    return "bottom"
+
+
+def read_sidebar_width():
+    return 5
+
+
+def write_all(fd, data):
+    view = memoryview(data)
+    written = 0
+    total = len(view)
+    while written < total:
+        try:
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                break
+            written += n
+        except BlockingIOError:
+            select.select([], [fd], [], 0.05)
+        except InterruptedError:
+            continue
+        except OSError:
+            break
+
+
+SGR_MOUSE_RE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+
+
+def translate_sgr_mouse(data, col_offset, row_offset, max_cols, max_rows):
+    if (col_offset <= 0 and row_offset <= 0) or b"\x1b[<" not in data:
+        return data
+
+    def _replace(match):
+        btn = match.group(1)
+        col = max(1, min(max_cols, int(match.group(2)) - col_offset))
+        row = max(1, min(max_rows, int(match.group(3)) - row_offset))
+        suffix = match.group(4)
+        return b"\x1b[<" + btn + b";" + str(col).encode("ascii") + b";" + str(row).encode("ascii") + suffix
+
+    return SGR_MOUSE_RE.sub(_replace, data)
+
+
+class PosixCompositorBridge:
+    def __init__(self, position, sidebar_width, cols, rows, visible=True):
+        self.position = position
+        self.sidebar_width = max(5, min(6, int(sidebar_width)))
+        self.cols = cols
+        self.rows = rows
+        self.visible = visible
+        self.proc = None
+        self.in_buf = bytearray()
+        self.out_buf = bytearray()
+        self.last_status = None
+        self._start()
+
+    def _start(self):
+        compositor_script = os.path.join(SCRIPT_DIR, "terminal-compositor.js")
+        if not os.path.isfile(compositor_script):
+            return
+        node = os.environ.get("AI_BATTERY_NODE")
+        if not node or not os.path.isfile(node) or not os.access(node, os.X_OK):
+            node = shutil.which("node")
+        if not node:
+            return
+        cmd = [
+            node,
+            compositor_script,
+            "--stdio",
+            "--position",
+            self.position,
+            "--sidebar-width",
+            str(self.sidebar_width),
+            "--cols",
+            str(self.cols),
+            "--rows",
+            str(self.rows),
+        ]
+        if not self.visible:
+            cmd.append("--hidden")
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            os.set_blocking(self.proc.stdout.fileno(), False)
+            os.set_blocking(self.proc.stdin.fileno(), False)
+        except OSError:
+            self.proc = None
+            return
+
+        # Wait briefly for the compositor's initial frame so startup failures
+        # (missing @xterm/headless, symlink guard mismatch, runtime crash)
+        # fall back cleanly instead of stranding the user in a blank terminal.
+        deadline = time.monotonic() + 2.0
+        ready = False
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                break
+            remaining = max(0.01, min(0.05, deadline - time.monotonic()))
+            try:
+                readable, _, _ = select.select([self.proc.stdout.fileno()], [], [], remaining)
+            except InterruptedError:
+                continue
+            if readable:
+                try:
+                    chunk = os.read(self.proc.stdout.fileno(), 65536)
+                    if chunk:
+                        self.in_buf.extend(chunk)
+                        if len(self.in_buf) >= 5:
+                            ready = True
+                            break
+                    elif self.proc.poll() is not None:
+                        break
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    break
+        if not ready or self.proc.poll() is not None:
+            self.close()
+
+    @property
+    def active(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def fd(self):
+        return self.proc.stdout.fileno() if self.active else None
+
+    @property
+    def write_fd(self):
+        return self.proc.stdin.fileno() if (self.active and self.out_buf and self.proc.stdin is not None) else None
+
+    def child_dims(self, cols, rows, visible):
+        if not visible:
+            return (max(1, cols), max(1, rows))
+        if self.position in ("left", "right") and cols >= self.sidebar_width + 11:
+            return (max(10, cols - self.sidebar_width - 1), max(1, rows))
+        return (max(1, cols), max(1, rows - 1))
+
+    def child_offsets(self, cols, visible):
+        if not visible:
+            return (0, 0)
+        if self.position == "left" and cols >= self.sidebar_width + 11:
+            return (self.sidebar_width + 1, 0)
+        if self.position == "top":
+            return (0, 1)
+        return (0, 0)
+
+    def flush_input(self):
+        if not self.active or self.proc.stdin is None or not self.out_buf:
+            return
+        fd = self.proc.stdin.fileno()
+        while self.out_buf:
+            try:
+                written = os.write(fd, self.out_buf)
+                if written <= 0:
+                    break
+                del self.out_buf[:written]
+            except BlockingIOError:
+                break
+            except InterruptedError:
+                continue
+            except OSError:
+                self.out_buf.clear()
+                break
+
+    def _send(self, frame_type, payload=b""):
+        if not self.active or self.proc.stdin is None:
+            return
+        header = struct.pack(">BI", frame_type, len(payload))
+        self.out_buf.extend(header)
+        if payload:
+            self.out_buf.extend(payload)
+        self.flush_input()
+
+    def send_child(self, data):
+        if data:
+            self._send(1, data)
+
+    def send_status(self, text):
+        if text == self.last_status:
+            return
+        self.last_status = text
+        self._send(2, str(text or "").encode("utf-8", errors="replace"))
+
+    def send_resize(self, cols, rows):
+        self.cols = cols
+        self.rows = rows
+        self._send(3, struct.pack(">HH", max(2, min(65535, cols)), max(2, min(65535, rows))))
+
+    def send_visible(self, visible):
+        self.visible = bool(visible)
+        self._send(4, b"\x01" if self.visible else b"\x00")
+
+    def send_slice(self, bar_slice):
+        if isinstance(bar_slice, dict) and int(bar_slice.get("total") or 0) > 0:
+            offset = max(0, min(65535, int(bar_slice.get("offset") or 0)))
+            total = max(0, min(65535, int(bar_slice.get("total") or 0)))
+        else:
+            offset = 0
+            total = 0
+        self._send(7, struct.pack(">HH", offset, total))
+
+    def drain_output(self, master_fd, allow_exited=False):
+        if self.proc is None or self.proc.stdout is None:
+            return
+        if not allow_exited and not self.active:
+            return
+        try:
+            while True:
+                try:
+                    chunk = os.read(self.proc.stdout.fileno(), 65536)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    break
+                self.in_buf.extend(chunk)
+        except OSError:
+            return
+        while len(self.in_buf) >= 5:
+            frame_type, length = struct.unpack_from(">BI", self.in_buf, 0)
+            if len(self.in_buf) < 5 + length:
+                break
+            payload = bytes(self.in_buf[5 : 5 + length])
+            del self.in_buf[: 5 + length]
+            if frame_type == 1:
+                write_all(sys.stdout.fileno(), payload)
+            elif frame_type == 2 and master_fd is not None:
+                write_all(master_fd, payload)
+
+    def close(self):
+        if self.proc is None:
+            return
+        proc = self.proc
+        try:
+            if proc.poll() is None:
+                self._send(6)
+                deadline = time.monotonic() + 0.6
+                while time.monotonic() < deadline:
+                    self.flush_input()
+                    self.drain_output(None, allow_exited=True)
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.01)
+            self.drain_output(None, allow_exited=True)
+        except OSError:
+            pass
+        self.out_buf.clear()
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except OSError:
+            pass
+        self.proc = None
+
+
 class StatusLine:
-    def __init__(self, interval, bar_width, provider, left_padding, active_provider):
+    def __init__(self, interval, bar_width, provider, left_padding, active_provider, position="bottom", sidebar_width=5):
         self.interval = interval
         self.bar_width = bar_width
         self.provider = provider
         self.left_padding = left_padding
         self.active_provider = active_provider
+        self.position = position if position in ("top", "bottom", "left", "right") else "bottom"
+        self.sidebar_width = max(5, int(sidebar_width or 5))
+        self.bar_slice = None
         self.next_fetch = 0.0
         self.last_draw = 0.0
         self.text = "AI Battery starting..."
@@ -259,7 +641,12 @@ class StatusLine:
         if not force and now < self.next_fetch:
             return False
         self.next_fetch = now + self.interval
-        max_width = max(20, self.cols - column_guard())
+        if self.position in ("left", "right") and self.cols >= self.sidebar_width + 11:
+            max_width = 240
+        elif isinstance(self.bar_slice, dict) and int(self.bar_slice.get("total") or 0) > self.cols:
+            max_width = max(20, int(self.bar_slice["total"]) - column_guard())
+        else:
+            max_width = max(20, self.cols - column_guard())
         try:
             battery_command = battery_command_base() + [
                 "--muted",
@@ -319,11 +706,15 @@ class StatusLine:
             return 0.05
         return max(0.0, self.next_fetch - time.monotonic())
 
+    def _status_row(self):
+        return 1 if self.position == "top" else self.rows
+
     def _write_row(self, line):
+        row = self._status_row()
         payload = (
             "\x1b7"
             "\x1b[0m"
-            f"\x1b[{self.rows};1H"
+            f"\x1b[{row};1H"
             "\r\x1b[1G"
             f"{line}"
             "\x1b[K"
@@ -332,10 +723,16 @@ class StatusLine:
         )
         os.write(sys.stdout.fileno(), payload.encode("utf-8", errors="replace"))
 
+    def _render_raw_line(self):
+        paint_width = max(1, self.cols - 1)
+        if isinstance(self.bar_slice, dict) and int(self.bar_slice.get("total") or 0) > self.cols:
+            offset = max(0, int(self.bar_slice.get("offset") or 0))
+            return slice_ansi(self.text, offset, paint_width)
+        return fit_ansi(self.text, paint_width)
+
     def draw_cached(self):
         """Repaint cached text at the new terminal size without starting a poll."""
-        paint_width = max(1, self.cols - 1)
-        line = fit_ansi(self.text, paint_width)
+        line = self._render_raw_line()
         self.last_draw = time.monotonic()
         self.last_line = line
         self._write_row(line)
@@ -345,8 +742,7 @@ class StatusLine:
         if not force and now - self.last_draw < 0.15:
             return
         self.refresh(force)
-        paint_width = max(1, self.cols - 1)
-        line = fit_ansi(self.text, paint_width)
+        line = self._render_raw_line()
         if not force and not dirty and line == self.last_line:
             return
         self.last_draw = now
@@ -354,7 +750,8 @@ class StatusLine:
         self._write_row(line)
 
     def clear(self):
-        payload = "\x1b7" "\x1b[0m" f"\x1b[{self.rows};1H" "\r\x1b[1G" "\x1b[2K" "\x1b8"
+        row = self._status_row()
+        payload = "\x1b7" "\x1b[0m" f"\x1b[{row};1H" "\r\x1b[1G" "\x1b[2K" "\x1b8"
         os.write(sys.stdout.fileno(), payload.encode("ascii"))
 
 
@@ -380,6 +777,141 @@ def tmux_status_bar_active():
         return flag == "1"
 
 
+def is_wsl_wt_session():
+    if os.environ.get("TMUX") or os.environ.get("SSH_TTY") or os.environ.get("SSH_CONNECTION"):
+        return False
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        with open("/proc/version", "r", encoding="utf-8", errors="ignore") as f:
+            return "microsoft" in f.read().lower()
+    except OSError:
+        return False
+
+
+class SharedBarBridge:
+    def __init__(self, provider, owner_pid):
+        self.enabled = is_wsl_wt_session() and provider in ("codex", "claude", "antigravity")
+        self.provider = provider
+        self.owner_pid = owner_pid
+        self.show_usage = True
+        self.bar_slice = None
+        self.bar_lease_path = None
+        self.last_lease_present = None
+        self.last_lease_check = 0.0
+        self.proc = None
+        self.output = bytearray()
+        self.next_poll = 0.0
+        self.deadline = 0.0
+        self.poll_count = 0
+
+    def close(self):
+        proc = self.proc
+        if proc is None:
+            return
+        self.proc = None
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        proc.wait()
+        proc.stdout.close()
+
+    def poll(self):
+        if not self.enabled:
+            return False
+        now = time.monotonic()
+        if self.proc is not None:
+            try:
+                while True:
+                    try:
+                        chunk = os.read(self.proc.stdout.fileno(), 4096)
+                    except BlockingIOError:
+                        break
+                    if not chunk:
+                        break
+                    self.output.extend(chunk)
+                code = self.proc.poll()
+                if code is not None:
+                    raw = self.output.decode("utf-8", errors="replace").strip()
+                    self.close()
+                    if code == 0 and raw:
+                        data = json.loads(raw)
+                        next_show = bool(data.get("showUsage", True))
+                        lease_path = data.get("barLeasePath")
+                        if isinstance(lease_path, str) and lease_path:
+                            self.bar_lease_path = lease_path
+                            self.last_lease_present = os.path.exists(lease_path)
+                        raw_slice = data.get("barSlice") if next_show else None
+                        next_slice = (
+                            {
+                                "offset": int(raw_slice.get("offset") or 0),
+                                "total": int(raw_slice.get("total") or 0),
+                            }
+                            if isinstance(raw_slice, dict) and int(raw_slice.get("total") or 0) > 0
+                            else None
+                        )
+                        changed = (next_show != self.show_usage) or (next_slice != self.bar_slice)
+                        self.show_usage = next_show
+                        self.bar_slice = next_slice
+                        if changed:
+                            return True
+                elif now >= self.deadline:
+                    self.close()
+            except (OSError, ValueError):
+                self.close()
+            return False
+
+        if self.bar_lease_path and (now - self.last_lease_check) >= 0.15:
+            self.last_lease_check = now
+            present = os.path.exists(self.bar_lease_path)
+            if not present:
+                trigger_path = os.path.join(os.path.dirname(self.bar_lease_path), "trigger.json")
+                try:
+                    if (time.time() - os.path.getmtime(trigger_path)) <= 1.8:
+                        present = True
+                except OSError:
+                    pass
+            if self.last_lease_present is not None and present != self.last_lease_present:
+                self.last_lease_present = present
+                self.next_poll = 0.0
+
+        if now < self.next_poll:
+            return False
+        self.poll_count += 1
+        self.next_poll = now + (0.5 if self.poll_count <= 3 else 1.5)
+        try:
+            cols, rows = term_size()
+            cmd = battery_command_base() + [
+                "--pane-decision",
+                self.provider,
+                "--owner-pid",
+                str(self.owner_pid),
+                "--cols",
+                str(cols),
+                "--rows",
+                str(rows),
+            ]
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            os.set_blocking(self.proc.stdout.fileno(), False)
+            self.deadline = now + 3.0
+            self.output = bytearray()
+        except OSError:
+            self.close()
+        return False
+
+    def cleanup(self):
+        self.close()
+        if not self.enabled:
+            return
+        try:
+            cmd = battery_command_base() + ["--pane-cleanup", self.provider, "--owner-pid", str(self.owner_pid)]
+            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def main():
     interval, bar_width, provider, layout, left_padding, command = parse_args(sys.argv[1:])
     command_provider = infer_provider(command)
@@ -402,40 +934,105 @@ def main():
         raise SystemExit(2)
 
     active_provider = command_provider if command_provider in ("codex", "claude", "antigravity") else None
-    status = StatusLine(interval, bar_width, provider, left_padding, active_provider)
+    bar_position = read_bar_position()
+    sidebar_width = read_sidebar_width()
+    shared_bar = SharedBarBridge(active_provider, os.getpid())
     cols, rows = term_size()
-    child_rows = child_rows_for(layout, rows)
+    compositor = None
+    if bar_position in ("top", "left", "right"):
+        candidate = PosixCompositorBridge(bar_position, sidebar_width, cols, rows, visible=shared_bar.show_usage)
+        if candidate.active:
+            compositor = candidate
+        else:
+            candidate.close()
+            bar_position = "bottom"
+    status = StatusLine(interval, bar_width, provider, left_padding, active_provider, position=bar_position, sidebar_width=sidebar_width)
+    if compositor is not None:
+        child_cols, child_rows = compositor.child_dims(cols, rows, shared_bar.show_usage)
+    else:
+        child_cols = cols
+        child_rows = child_rows_for(layout, rows) if shared_bar.show_usage else rows
+
+    def apply_scroll_region(total_rows, show_row):
+        if compositor is not None or bar_position != "top":
+            return
+        if show_row and total_rows > 1:
+            os.write(sys.stdout.fileno(), f"\x1b[2;{total_rows}r\x1b[2;1H".encode("ascii"))
+        else:
+            os.write(sys.stdout.fileno(), b"\x1b[r")
 
     pid, master_fd = pty.fork()
     if pid == 0:
-        set_winsize(0, child_rows, cols)
+        set_winsize(0, child_rows, child_cols)
+        if active_provider in ("claude", "antigravity"):
+            os.environ["AI_BATTERY_EXTERNAL_BAR"] = "1"
         os.execvp(command[0], command)
 
-    set_winsize(master_fd, child_rows, cols)
+    set_winsize(master_fd, child_rows, child_cols)
     old_term = termios.tcgetattr(sys.stdin.fileno())
     child_exit = None
 
-    def on_resize(_signum, _frame):
+    def sync_pty_size():
         status.resize()
         new_cols, new_rows = term_size()
-        set_winsize(master_fd, child_rows_for(layout, new_rows), new_cols)
+        if compositor is not None:
+            compositor.send_resize(new_cols, new_rows)
+            target_cols, target_rows = compositor.child_dims(new_cols, new_rows, shared_bar.show_usage)
+            set_winsize(master_fd, target_rows, target_cols)
+        else:
+            apply_scroll_region(new_rows, shared_bar.show_usage)
+            target_rows = child_rows_for(layout, new_rows) if shared_bar.show_usage else new_rows
+            set_winsize(master_fd, target_rows, new_cols)
         try:
             os.kill(pid, signal.SIGWINCH)
         except ProcessLookupError:
             pass
-        # Repaint immediately, then schedule a fresh poll at the new width.
-        status.draw_cached()
-        status.next_fetch = 0.0
+
+    resize_pending = False
+
+    def on_resize(_signum, _frame):
+        nonlocal resize_pending
+        resize_pending = True
 
     signal.signal(signal.SIGWINCH, on_resize)
 
     try:
         tty.setraw(sys.stdin.fileno())
-        status.draw(True)
+        apply_scroll_region(rows, shared_bar.show_usage)
+        if compositor is not None:
+            compositor.drain_output(master_fd)
+        if shared_bar.show_usage:
+            if compositor is not None:
+                status.refresh(True)
+                compositor.send_status(status.text)
+                compositor.drain_output(master_fd)
+            else:
+                status.draw(True)
         screen_dirty = False
         last_child_output = 0.0
 
         while True:
+            if compositor is not None and not compositor.active:
+                compositor.close()
+                compositor = None
+                bar_position = "bottom"
+                status.position = "bottom"
+                write_all(sys.stdout.fileno(), b"\x1b[?1049l\x1b[?25h")
+                sync_pty_size()
+                if shared_bar.show_usage:
+                    status.draw(True)
+
+            if resize_pending:
+                resize_pending = False
+                sync_pty_size()
+                shared_bar.next_poll = 0.0
+                if shared_bar.show_usage:
+                    if compositor is not None:
+                        status.next_fetch = 0.0
+                    else:
+                        status.draw_cached()
+                        status.next_fetch = 0.0
+
             wait_pid, wait_status = os.waitpid(pid, os.WNOHANG)
             if wait_pid == pid:
                 if os.WIFEXITED(wait_status):
@@ -454,11 +1051,30 @@ def main():
                         raise
                     if not data:
                         break
-                    os.write(sys.stdout.fileno(), data)
+                    if compositor is not None and compositor.active:
+                        compositor.send_child(data)
+                        compositor.drain_output(master_fd)
+                    else:
+                        os.write(sys.stdout.fileno(), data)
                 break
 
             timeout = 0.05 if screen_dirty else min(0.1, max(0.01, status.seconds_until_refresh()))
-            readable, _, _ = select.select([master_fd, sys.stdin.fileno()], [], [], timeout)
+            watch_fds = [master_fd, sys.stdin.fileno()]
+            write_fds = []
+            comp_fd = compositor.fd if compositor is not None else None
+            comp_wfd = compositor.write_fd if compositor is not None else None
+            if comp_fd is not None:
+                watch_fds.append(comp_fd)
+            if comp_wfd is not None:
+                write_fds.append(comp_wfd)
+            try:
+                readable, writable, _ = select.select(watch_fds, write_fds, [], timeout)
+            except InterruptedError:
+                continue
+            if comp_wfd is not None and comp_wfd in writable:
+                compositor.flush_input()
+            if comp_fd is not None and comp_fd in readable:
+                compositor.drain_output(master_fd)
             if master_fd in readable:
                 try:
                     data = os.read(master_fd, 8192)
@@ -468,25 +1084,67 @@ def main():
                     raise
                 if not data:
                     break
-                os.write(sys.stdout.fileno(), data)
-                screen_dirty = True
-                last_child_output = time.monotonic()
+                if compositor is not None and compositor.active:
+                    compositor.send_child(data)
+                    compositor.drain_output(master_fd)
+                else:
+                    os.write(sys.stdout.fileno(), data)
+                    screen_dirty = True
+                    last_child_output = time.monotonic()
 
             if sys.stdin.fileno() in readable:
                 data = os.read(sys.stdin.fileno(), 8192)
                 if data:
+                    if compositor is not None and shared_bar.show_usage:
+                        c_off, r_off = compositor.child_offsets(compositor.cols, True)
+                        c_cols, c_rows = compositor.child_dims(compositor.cols, compositor.rows, True)
+                        data = translate_sgr_mouse(data, c_off, r_off, c_cols, c_rows)
                     os.write(master_fd, data)
 
-            now = time.monotonic()
-            if screen_dirty and (now - last_child_output >= 0.05 or now - status.last_draw >= 0.75):
-                status.draw(False, dirty=True)
+            if shared_bar.poll():
+                status.bar_slice = shared_bar.bar_slice if shared_bar.show_usage else None
+                if compositor is not None:
+                    compositor.send_visible(shared_bar.show_usage)
+                    compositor.send_slice(shared_bar.bar_slice if shared_bar.show_usage else None)
+                    sync_pty_size()
+                    if shared_bar.show_usage:
+                        status.refresh(True)
+                        compositor.send_status(status.text)
+                else:
+                    if not shared_bar.show_usage:
+                        status.clear()
+                    sync_pty_size()
+                    if shared_bar.show_usage:
+                        status.draw(True)
+
+            if shared_bar.show_usage:
+                if compositor is not None:
+                    if status.refresh_due():
+                        status.refresh(False)
+                        compositor.send_status(status.text)
+                    compositor.drain_output(master_fd)
+                else:
+                    now = time.monotonic()
+                    if screen_dirty and (now - last_child_output >= 0.05 or now - status.last_draw >= 0.75):
+                        status.draw(False, dirty=True)
+                        screen_dirty = False
+                    elif status.refresh_due():
+                        status.draw(False)
+            else:
                 screen_dirty = False
-            elif status.refresh_due():
-                status.draw(False)
     finally:
+        shared_bar.cleanup()
         status.close()
+        if compositor is not None:
+            compositor.close()
         termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_term)
-        status.clear()
+        if compositor is None:
+            if bar_position == "top":
+                try:
+                    os.write(sys.stdout.fileno(), b"\x1b[r")
+                except OSError:
+                    pass
+            status.clear()
 
     # PTY EOF/EIO may precede the nonblocking wait above. Preserve the
     # command's exit code in that case as well (restored from 0.1.24).

@@ -118,3 +118,37 @@ test("tmux does not undo a manual status-off request while AI remains running", 
   f.control("stop");
   assert.equal(f.status(), "off");
 });
+
+test("tmux respects pre-existing status off while AI is running", { skip: !available }, async t => {
+  const f = fixture(t);
+  f.tmux("set-option", "-g", "status", "off");
+  f.control("start");
+  f.tmux("new-window", "-t", "main", "-n", "ai", path.join(f.root, "agy"), "30");
+  await delay(2400);
+  assert.equal(f.status(), "off");
+  assert.equal(f.tmux("show-options", "-t", "main", "status-format"), "");
+  f.control("stop");
+  assert.equal(f.status(), "off");
+});
+
+test("tmux applies top-to-bottom position changes and restores the inherited position", { skip: !available }, async t => {
+  const f = fixture(t);
+  f.tmux("set-option", "-g", "status-position", "top");
+  const shared = path.join(f.root, "shared");
+  fs.mkdirSync(shared, { recursive: true });
+  const config = position => fs.writeFileSync(path.join(shared, "display-config.json"),
+    JSON.stringify({ version: 1, barPosition: position }));
+  const position = () => f.tmux("show-options", "-Av", "-t", "main", "status-position");
+  config("top");
+  f.control("start");
+  f.tmux("new-window", "-t", "main", "-n", "ai", path.join(f.root, "agy"), "30");
+  await f.until(() => f.status() === "2");
+  assert.equal(position(), "top");
+  config("bottom");
+  await f.until(() => position() === "bottom");
+  config("top");
+  await f.until(() => position() === "top");
+  f.control("stop");
+  assert.equal(position(), "top");
+  assert.equal(f.tmux("show-options", "-v", "-t", "main", "status-position"), "");
+});
