@@ -1149,8 +1149,8 @@ function Get-VerticalRailMetrics {
   $divGap = Scale-HudValue 11
   $blockH = ($tagH + $tagGap) + ($batH + $batGap) + ($pctH + $pctGap) + ($valH + $lblH + $pairGap) + ($valH + $lblH)
   return [PSCustomObject]@{
-    Width   = Scale-HudValue 48
-    PadX    = Scale-HudValue 4
+    Width   = Scale-HudValue 38
+    PadX    = Scale-HudValue 3
     PadY    = $padY
     TagH    = $tagH
     TagGap  = $tagGap
@@ -1166,17 +1166,88 @@ function Get-VerticalRailMetrics {
   }
 }
 
+function Get-VerticalRailRowStrings($Row) {
+  $parts = $Row.Parts
+  $percent = $parts.Percent
+  $tag = Get-VerticalRailProviderTag ([string]$Row.Provider)
+  $pctText = if ($null -eq $percent) { "--%" } else { "$([int]$percent)%" }
+  $primaryLbl = "5h"
+  $resetVal = "--:--"
+  if ($parts.ResetValue) {
+    $rawReset = [string]$parts.ResetValue
+    if ($rawReset -match '^(\S+)\s+(.+)$') {
+      $primaryLbl = $Matches[1]
+      $resetVal = $Matches[2]
+    } else {
+      $resetVal = $rawReset
+    }
+  }
+  $weekLbl = "7d"
+  $weekVal = "--%"
+  if ($parts.WeekValue) {
+    $rawWeek = [string]$parts.WeekValue
+    if ($rawWeek -match '^(\S+)\s+(.+)$') {
+      $weekLbl = $Matches[1]
+      $weekVal = $Matches[2]
+    } else {
+      $weekVal = $rawWeek
+    }
+  }
+  return [PSCustomObject]@{
+    Tag        = $tag
+    PctText    = $pctText
+    PrimaryLbl = $primaryLbl
+    ResetVal   = $resetVal
+    WeekLbl    = $weekLbl
+    WeekVal    = $weekVal
+  }
+}
+
 function Measure-VerticalRailHudSize($Texts) {
   $m = Get-VerticalRailMetrics
-  $count = if ($Texts -and $Texts.Rows -and $Texts.Rows.Count -gt 0) { $Texts.Rows.Count } else { 1 }
+  $rows = if ($Texts -and $Texts.Rows -and $Texts.Rows.Count -gt 0) { $Texts.Rows } else { @() }
+  $count = [math]::Max(1, $rows.Count)
   $h = ($m.PadY * 2) + ($count * $m.BlockH) + ([math]::Max(0, $count - 1) * $m.DivGap)
-  return [System.Drawing.Size]::new($m.Width, $h)
+
+  $flags = [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
+  $bounds = [System.Drawing.Size]::new(256, 64)
+  $maxContentW = [math]::Max(6, (Scale-HudValue 8))
+
+  $tagFont = [System.Drawing.Font]::new("Cascadia Mono", [single](Scale-HudValue 12), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+  $pctFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudValue 11), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+  $lblFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudValue 8.5), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  $valFont = [System.Drawing.Font]::new("Cascadia Mono", [single](Scale-HudValue 10), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  try {
+    if ($rows.Count -eq 0) {
+      $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText("AI--", $valFont, $bounds, $flags).Width)
+    } else {
+      foreach ($row in $rows) {
+        $items = Get-VerticalRailRowStrings $row
+        $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText($items.Tag, $tagFont, $bounds, $flags).Width)
+        $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText($items.PctText, $pctFont, $bounds, $flags).Width)
+        $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText($items.PrimaryLbl, $lblFont, $bounds, $flags).Width)
+        $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText($items.ResetVal, $valFont, $bounds, $flags).Width)
+        $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText($items.WeekLbl, $lblFont, $bounds, $flags).Width)
+        $maxContentW = [math]::Max($maxContentW, [System.Windows.Forms.TextRenderer]::MeasureText($items.WeekVal, $valFont, $bounds, $flags).Width)
+      }
+    }
+  } finally {
+    $tagFont.Dispose()
+    $pctFont.Dispose()
+    $lblFont.Dispose()
+    $valFont.Dispose()
+  }
+
+  # Allocate only the measured content width plus minimal side padding.
+  $w = $maxContentW + ($m.PadX * 2) + (Scale-HudValue 2)
+  $w = [math]::Max((Scale-HudValue 32), [math]::Min((Scale-HudValue 56), $w))
+  return [System.Drawing.Size]::new([int]$w, [int]$h)
 }
 
 function Draw-FittedRailText($Graphics, [string]$Text, [string]$Family, [single]$StartPx, [System.Drawing.FontStyle]$Style, [System.Drawing.Rectangle]$Rect, [System.Drawing.Color]$Color, [System.Drawing.Color]$BackColor, [int]$FitMaxWidth = 0) {
   if ([string]::IsNullOrEmpty($Text)) { return }
   $measureFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
-  $drawFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::PreserveGraphicsTranslateTransform
+  $drawFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::PreserveGraphicsTranslateTransform
   $fitLimit = if ($FitMaxWidth -gt 0) { $FitMaxWidth } else { [math]::Max(10, $Rect.Width - 6) }
   $px = $StartPx
   $minPx = [single][math]::Max(7.0, (Scale-HudValue 7))
@@ -1210,7 +1281,7 @@ function Draw-VerticalRailHud($Graphics, [int]$Width, [int]$Height, $Texts, $Cus
   }
 
   if ($null -ne $CustomBackColor -or $script:hudContrastBackdrop -or (-not $script:hudTransparentSurface)) {
-    $radius = [single](Scale-HudValue 8)
+    $radius = [single][math]::Min((Scale-HudValue 6), [math]::Floor(($Width - 2) / 2))
     $bgPath = New-RoundedRectPath ([single]0.5) ([single]0.5) ([single]($Width - 1)) ([single]($Height - 1)) $radius
     $bgBrush = [System.Drawing.SolidBrush]::new($backColor)
     $borderColor = if ($null -ne $CustomBorderColor) {
@@ -1241,6 +1312,7 @@ function Draw-VerticalRailHud($Graphics, [int]$Width, [int]$Height, $Texts, $Cus
   $m = Get-VerticalRailMetrics
   $padX = $m.PadX
   $innerW = [math]::Max(12, $Width - ($padX * 2))
+  $divInset = [math]::Min([int][math]::Floor($Width / 4), $padX + (Scale-HudValue 1))
   $y = $m.PadY
   $tagH = $m.TagH
   $batH = $m.BatH
@@ -1256,10 +1328,11 @@ function Draw-VerticalRailHud($Graphics, [int]$Width, [int]$Height, $Texts, $Cus
     foreach ($row in $rows) {
       if ($idx -gt 0) {
         $divY = $y + [int][math]::Floor($divGap / 2)
-        $Graphics.DrawLine($divPen, (Scale-HudValue 7), $divY, ($Width - (Scale-HudValue 7)), $divY)
+        $Graphics.DrawLine($divPen, $divInset, $divY, ($Width - $divInset), $divY)
         $y += $divGap
       }
       $parts = $row.Parts
+      $items = Get-VerticalRailRowStrings $row
       $running = [bool]$parts.Running
       $percent = $parts.Percent
       $primaryColor = if ($running) {
@@ -1270,10 +1343,9 @@ function Draw-VerticalRailHud($Graphics, [int]$Width, [int]$Height, $Texts, $Cus
       $mutedColor = if ($script:hudDarkText) { [System.Drawing.Color]::FromArgb(120, 120, 128) } else { [System.Drawing.Color]::FromArgb(128, 128, 138) }
 
       # 1. AGY (blue) / CDX (white) / CLD (orange)
-      $tag = Get-VerticalRailProviderTag ([string]$row.Provider)
       $tagColor = Get-VerticalRailTagColor ([string]$row.Provider) $running
       $tagRect = [System.Drawing.Rectangle]::new(0, $y, $Width, $tagH)
-      Draw-FittedRailText $Graphics $tag "Cascadia Mono" ([single](Scale-HudValue 12)) ([System.Drawing.FontStyle]::Bold) $tagRect $tagColor $backColor $innerW
+      Draw-FittedRailText $Graphics $items.Tag "Cascadia Mono" ([single](Scale-HudValue 12)) ([System.Drawing.FontStyle]::Bold) $tagRect $tagColor $backColor $innerW
       $y += $tagH + $m.TagGap
 
       # 2. Vertical battery gauge (centered slim rail + bottom-to-top fill)
@@ -1303,48 +1375,25 @@ function Draw-VerticalRailHud($Graphics, [int]$Width, [int]$Height, $Texts, $Cus
       $y += $batH + $m.BatGap
 
       # 3. Percent directly below battery
-      $pctText = if ($null -eq $percent) { "--%" } else { "$([int]$percent)%" }
       $pctColor = if ($running) { Get-MenuBatteryFillColor $percent $true } else { $primaryColor }
       $pctRect = [System.Drawing.Rectangle]::new(0, $y, $Width, $pctH)
-      Draw-FittedRailText $Graphics $pctText "Segoe UI" ([single](Scale-HudValue 11)) ([System.Drawing.FontStyle]::Bold) $pctRect $pctColor $backColor $innerW
+      Draw-FittedRailText $Graphics $items.PctText "Segoe UI" ([single](Scale-HudValue 11)) ([System.Drawing.FontStyle]::Bold) $pctRect $pctColor $backColor $innerW
       $y += $pctH + $m.PctGap
 
       # 4. Primary window label (e.g. "5h") + reset time beneath
-      $primaryLbl = "5h"
-      $resetVal = "--:--"
-      if ($parts.ResetValue) {
-        $rawReset = [string]$parts.ResetValue
-        if ($rawReset -match '^(\S+)\s+(.+)$') {
-          $primaryLbl = $Matches[1]
-          $resetVal = $Matches[2]
-        } else {
-          $resetVal = $rawReset
-        }
-      }
       $fiveLblRect = [System.Drawing.Rectangle]::new(0, $y, $Width, $lblH)
-      Draw-FittedRailText $Graphics $primaryLbl "Segoe UI" ([single](Scale-HudValue 8.5)) ([System.Drawing.FontStyle]::Regular) $fiveLblRect $mutedColor $backColor $innerW
+      Draw-FittedRailText $Graphics $items.PrimaryLbl "Segoe UI" ([single](Scale-HudValue 8.5)) ([System.Drawing.FontStyle]::Regular) $fiveLblRect $mutedColor $backColor $innerW
       $y += $lblH
       $resetRect = [System.Drawing.Rectangle]::new(0, $y, $Width, $valH)
-      Draw-FittedRailText $Graphics $resetVal "Cascadia Mono" ([single](Scale-HudValue 10)) ([System.Drawing.FontStyle]::Regular) $resetRect $primaryColor $backColor $innerW
+      Draw-FittedRailText $Graphics $items.ResetVal "Cascadia Mono" ([single](Scale-HudValue 10)) ([System.Drawing.FontStyle]::Regular) $resetRect $primaryColor $backColor $innerW
       $y += $valH + $m.PairGap
 
       # 5. Secondary window label (e.g. "7d") + weekly % beneath
-      $weekLbl = "7d"
-      $weekVal = "--%"
-      if ($parts.WeekValue) {
-        $rawWeek = [string]$parts.WeekValue
-        if ($rawWeek -match '^(\S+)\s+(.+)$') {
-          $weekLbl = $Matches[1]
-          $weekVal = $Matches[2]
-        } else {
-          $weekVal = $rawWeek
-        }
-      }
       $weekLblRect = [System.Drawing.Rectangle]::new(0, $y, $Width, $lblH)
-      Draw-FittedRailText $Graphics $weekLbl "Segoe UI" ([single](Scale-HudValue 8.5)) ([System.Drawing.FontStyle]::Regular) $weekLblRect $mutedColor $backColor $innerW
+      Draw-FittedRailText $Graphics $items.WeekLbl "Segoe UI" ([single](Scale-HudValue 8.5)) ([System.Drawing.FontStyle]::Regular) $weekLblRect $mutedColor $backColor $innerW
       $y += $lblH
       $weekRect = [System.Drawing.Rectangle]::new(0, $y, $Width, $valH)
-      Draw-FittedRailText $Graphics $weekVal "Cascadia Mono" ([single](Scale-HudValue 10)) ([System.Drawing.FontStyle]::Regular) $weekRect $primaryColor $backColor $innerW
+      Draw-FittedRailText $Graphics $items.WeekVal "Cascadia Mono" ([single](Scale-HudValue 10)) ([System.Drawing.FontStyle]::Regular) $weekRect $primaryColor $backColor $innerW
       $y += $valH
       $idx += 1
     }

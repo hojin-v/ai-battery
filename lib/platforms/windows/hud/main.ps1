@@ -440,6 +440,61 @@ if ($Once) {
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+if (-not ("AiBatteryHudForm" -as [type])) {
+  # Borderless WinForms windows still inherit Win32 SM_CXMINTRACK (~136px at 100% DPI),
+  # which stretches slim vertical rail HUDs far wider than their content. Override
+  # WM_GETMINMAXINFO so both the HUD and its transparent hit-test form can shrink to fit.
+  $hudFormCode = @"
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+public class AiBatteryHudForm : Form {
+  private const int WM_GETMINMAXINFO = 0x0024;
+  [StructLayout(LayoutKind.Sequential)]
+  private struct POINT {
+    public int X;
+    public int Y;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct MINMAXINFO {
+    public POINT ptReserved;
+    public POINT ptMaxSize;
+    public POINT ptMaxPosition;
+    public POINT ptMinTrackSize;
+    public POINT ptMaxTrackSize;
+  }
+  protected override void WndProc(ref Message m) {
+    base.WndProc(ref m);
+    if (m.Msg == WM_GETMINMAXINFO && m.LParam != IntPtr.Zero) {
+      MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(MINMAXINFO));
+      mmi.ptMinTrackSize.X = 1;
+      mmi.ptMinTrackSize.Y = 1;
+      Marshal.StructureToPtr(mmi, m.LParam, false);
+    }
+  }
+}
+"@
+  try {
+    $hudFormRefs = @(
+      [System.Windows.Forms.Form].Assembly.Location,
+      [System.Windows.Forms.Message].Assembly.Location,
+      [System.Drawing.Point].Assembly.Location,
+      [System.ComponentModel.Component].Assembly.Location
+    ) | Where-Object {
+      -not [string]::IsNullOrWhiteSpace($_) -and
+      @("System.dll", "mscorlib.dll") -notcontains ([System.IO.Path]::GetFileName($_))
+    } | Select-Object -Unique
+    Add-Type -TypeDefinition $hudFormCode -ReferencedAssemblies $hudFormRefs
+  } catch {
+    # Fall back to standard Form if dynamic type compilation is unavailable.
+  }
+}
+function New-HudForm {
+  if ("AiBatteryHudForm" -as [type]) {
+    return New-Object AiBatteryHudForm
+  }
+  return New-Object System.Windows.Forms.Form
+}
 try {
   [System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::PerMonitorV2) | Out-Null
 } catch {
@@ -591,13 +646,13 @@ $script:dockSquareCorners = $false
 $script:dockTuiResponsiveLayoutName = ""
 $script:dockTuiResponsiveThresholds = ""
 $script:dockOuterBorderColor = [System.Drawing.Color]::FromArgb(72, 72, 72)
-$form = New-Object System.Windows.Forms.Form
+$form = New-HudForm
 Enable-HudDoubleBuffering $form
 $form.Text = "AI Battery"
 $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
 $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-$form.Width = Scale-HudValue $Width
-$form.Height = if ($script:dockTuiStatusline) { $script:dockStripHeight + $script:dockJoinOverlap } elseif ($script:hudHorizontalPanel) { Scale-HudValue 34 } elseif ($Mode -eq "floating") { Scale-HudValue 44 } elseif ($Mode -eq "statusline") { Scale-HudValue 44 } else { Scale-HudValue 54 }
+$form.Width = if ($script:hudCustomLayout -eq "rail") { Scale-HudValue 38 } else { Scale-HudValue $Width }
+$form.Height = if ($script:dockTuiStatusline) { $script:dockStripHeight + $script:dockJoinOverlap } elseif ($script:hudCustomLayout -eq "rail") { Scale-HudValue 140 } elseif ($script:hudHorizontalPanel) { Scale-HudValue 34 } elseif ($Mode -eq "floating") { Scale-HudValue 44 } elseif ($Mode -eq "statusline") { Scale-HudValue 44 } else { Scale-HudValue 54 }
 $script:hudTwoRowHeight = Scale-HudValue 44
 $script:hudOneRowHeight = [math]::Max((Scale-HudValue 20), $script:hudTwoRowHeight - (Scale-HudValue 18))
 $form.TopMost = ($DockWindowHandle -eq 0)
@@ -1163,7 +1218,7 @@ if ($script:dockTuiStatusline) {
 
 $hitForm = $null
 if ((-not $ClickThrough) -and $script:hudTransparentSurface) {
-  $hitForm = New-Object System.Windows.Forms.Form
+  $hitForm = New-HudForm
   $hitForm.Text = "AI Battery hit area"
   $hitForm.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
   $hitForm.Width = $form.Width
@@ -1602,6 +1657,9 @@ $form.add_SizeChanged({
   Sync-HitFormBounds
 })
 $form.add_Shown({
+  if (-not $script:dockTuiStatusline) {
+    Resize-HudToContent
+  }
   Show-HitForm
   Update-HudVisibilityForFullscreen
   Update-HudDockPlacement

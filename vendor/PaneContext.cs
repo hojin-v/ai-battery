@@ -429,29 +429,103 @@ internal static class PaneContext
         {
             Thread.Sleep(delayMs > 1500 ? 1500 : delayMs);
         }
+        // Wait for Ctrl/Alt/Shift/Win release (e.g. user just pressed Alt+Shift+D to split)
+        // so bare F24 never interferes and never false-aborts into a 4s cooldown.
+        for (int i = 0; i < 40 && AnyModifierHeld(); i++) Thread.Sleep(20);
+        if (AnyModifierHeld()) return "{\"triggered\":false,\"reason\":\"modifier-held\"}";
         if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"not-foreground\"}";
         if (SelectedTab(target) != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-mismatch\"}";
         int requiredPanes = minPanes < 1 ? 1 : minPanes;
-        if (ActiveTabPaneCount(target) < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
-        // Wait briefly if user is holding Ctrl/Alt/Shift/Win so bare F24 never interferes.
-        for (int i = 0; i < 12 && AnyModifierHeld(); i++) Thread.Sleep(25);
-        if (AnyModifierHeld()) return "{\"triggered\":false,\"reason\":\"modifier-held\"}";
-        if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"focus-changed\"}";
 
-        if (SelectedTab(target) != expectedTab) return "{\"triggered\":false,\"reason\":\"tab-changed\"}";
-        if (ActiveTabPaneCount(target) < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        AutomationElement root;
+        AutomationElementCollection panes;
+        int beforePaneCount;
         try
         {
-            var root = AutomationElement.FromHandle(target);
-            var panes = root.FindAll(TreeScope.Descendants,
+            root = AutomationElement.FromHandle(target);
+            panes = root.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
-            if (panes != null && panes.Count > 0 && FindFocusedPane(root, panes) == null)
+            beforePaneCount = panes != null ? panes.Count : 0;
+        }
+        catch
+        {
+            return "{\"triggered\":false,\"reason\":\"uia-failed\"}";
+        }
+        if (beforePaneCount < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+
+        // Snapshot the currently focused pane BEFORE sending F24 so we can restore
+        // focus to the exact pane the user is working in (e.g. a newly opened split pane)
+        // after AiBattery.AttachBar creates the root-split bar.
+        AutomationElement focusedBefore = FindFocusedPane(root, panes);
+        if (focusedBefore == null)
+        {
+            // A freshly opened split pane can take ~20-80ms to claim UIA keyboard focus.
+            for (int wait = 0; wait < 4 && focusedBefore == null; wait++)
             {
-                panes[0].SetFocus();
-                Thread.Sleep(50);
+                Thread.Sleep(25);
+                if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"focus-changed\"}";
+                try
+                {
+                    panes = root.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+                    beforePaneCount = panes != null ? panes.Count : 0;
+                    if (beforePaneCount < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+                    focusedBefore = FindFocusedPane(root, panes);
+                }
+                catch { }
             }
         }
-        catch { }
+
+        string savedRid = "";
+        double savedCx = 0, savedCy = 0;
+        bool hasSaved = false;
+        var beforeRids = new HashSet<string>();
+        if (panes != null)
+        {
+            foreach (AutomationElement pane in panes)
+            {
+                var rid = RuntimeIdString(pane);
+                if (!string.IsNullOrEmpty(rid)) beforeRids.Add(rid);
+            }
+        }
+        if (focusedBefore != null)
+        {
+            savedRid = RuntimeIdString(focusedBefore);
+            try
+            {
+                var r = focusedBefore.Current.BoundingRectangle;
+                if (!r.IsEmpty)
+                {
+                    savedCx = r.Left + (r.Width / 2.0);
+                    savedCy = r.Top + (r.Height / 2.0);
+                    hasSaved = true;
+                }
+            }
+            catch { }
+        }
+        else if (panes != null && panes.Count > 0)
+        {
+            // Prefer the last TermControl (newest split pane) if UIA focus is still settling,
+            // so we never yank focus back to panes[0].
+            var fallback = panes[panes.Count - 1];
+            savedRid = RuntimeIdString(fallback);
+            try
+            {
+                var r = fallback.Current.BoundingRectangle;
+                if (!r.IsEmpty)
+                {
+                    savedCx = r.Left + (r.Width / 2.0);
+                    savedCy = r.Top + (r.Height / 2.0);
+                    hasSaved = true;
+                }
+                fallback.SetFocus();
+                Thread.Sleep(30);
+            }
+            catch { }
+        }
+
+        if (GetForegroundWindow() != target) return "{\"triggered\":false,\"reason\":\"focus-changed\"}";
+
         const uint INPUT_KEYBOARD = 1;
         const uint KEYEVENTF_KEYUP = 0x0002;
         var inputs = new Input[2];
@@ -461,7 +535,84 @@ internal static class PaneContext
         inputs[1].Union.Keybd.Vk = vk;
         inputs[1].Union.Keybd.Flags = KEYEVENTF_KEYUP;
         var sent = SendInput(2, inputs, Marshal.SizeOf(typeof(Input)));
-        return sent == 2 ? "{\"triggered\":true}" : "{\"triggered\":false,\"reason\":\"sendinput-failed\"}";
+        if (sent != 2) return "{\"triggered\":false,\"reason\":\"sendinput-failed\"}";
+
+        // Restore focus to the exact pre-attach pane once WT inserts the root-split bar pane.
+        // Without this, WT's moveFocus(returnFocusDirection) from a full-edge bar jumps
+        // to the first child pane (the old AI pane) instead of a newly opened sibling split.
+        if (!string.IsNullOrEmpty(savedRid) || hasSaved)
+        {
+            bool barAppeared = false;
+            for (int i = 0; i < 45; i++)
+            {
+                Thread.Sleep(20);
+                if (GetForegroundWindow() != target) return "{\"triggered\":true}";
+                try
+                {
+                    var livePanes = root.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+                    if (livePanes != null && livePanes.Count > beforePaneCount)
+                    {
+                        barAppeared = true;
+                        break;
+                    }
+                }
+                catch { }
+            }
+            if (barAppeared)
+            {
+                // Run two tight passes: immediately when the bar TermControl appears and
+                // once more ~70ms later in case WT's multipleActions moveFocus runs right after.
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    if (pass > 0) Thread.Sleep(70);
+                    if (GetForegroundWindow() != target) break;
+                    if (SelectedTab(target) != expectedTab) break;
+                    try
+                    {
+                        var livePanes = root.FindAll(TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+                        if (livePanes == null || livePanes.Count == 0) break;
+
+                        AutomationElement desired = null;
+                        if (!string.IsNullOrEmpty(savedRid))
+                        {
+                            foreach (AutomationElement pane in livePanes)
+                            {
+                                if (RuntimeIdString(pane) == savedRid) { desired = pane; break; }
+                            }
+                        }
+                        if (desired == null && hasSaved)
+                        {
+                            double bestDist = double.MaxValue;
+                            foreach (AutomationElement pane in livePanes)
+                            {
+                                var rid = RuntimeIdString(pane);
+                                if (beforeRids.Count > 0 && !string.IsNullOrEmpty(rid) && !beforeRids.Contains(rid)) continue;
+                                try
+                                {
+                                    var r = pane.Current.BoundingRectangle;
+                                    if (r.IsEmpty) continue;
+                                    double dx = (r.Left + (r.Width / 2.0)) - savedCx;
+                                    double dy = (r.Top + (r.Height / 2.0)) - savedCy;
+                                    double dist = (dx * dx) + (dy * dy);
+                                    if (dist < bestDist) { bestDist = dist; desired = pane; }
+                                }
+                                catch { }
+                            }
+                        }
+                        if (desired == null) break;
+                        var currentFocused = FindFocusedPane(root, livePanes);
+                        if (currentFocused == null || RuntimeIdString(currentFocused) != RuntimeIdString(desired))
+                        {
+                            desired.SetFocus();
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        return "{\"triggered\":true}";
     }
 
     private static Dictionary<uint, ProcessEntry> SnapshotProcesses()

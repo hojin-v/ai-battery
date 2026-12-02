@@ -1059,6 +1059,8 @@ def main():
                 break
 
             timeout = 0.05 if screen_dirty else min(0.1, max(0.01, status.seconds_until_refresh()))
+            if shared_bar.enabled and shared_bar.proc is None and shared_bar.next_poll <= time.monotonic():
+                timeout = 0.0
             watch_fds = [master_fd, sys.stdin.fileno()]
             write_fds = []
             comp_fd = compositor.fd if compositor is not None else None

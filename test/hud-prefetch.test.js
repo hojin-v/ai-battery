@@ -225,3 +225,22 @@ test("Windows HUD launcher and PowerShell scripts maintain safety and consistenc
   assert.match(snapshotPs1, /\$shouldWriteSnapshot = \$false/);
   assert.match(controlsPs1, /if \(\$texts\.Rows\.Count -eq 0\)/);
 });
+
+test("Windows rail HUD overrides WM_GETMINMAXINFO and sizes width dynamically to rendered content", () => {
+  const read = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
+  const mainPs1 = read("../lib/platforms/windows/hud/main.ps1");
+  const renderingPs1 = read("../lib/platforms/windows/hud/rendering.ps1");
+  const controlsPs1 = read("../lib/platforms/windows/hud/controls.ps1");
+
+  assert.match(mainPs1, /class AiBatteryHudForm : Form/);
+  assert.match(mainPs1, /WM_GETMINMAXINFO = 0x0024/);
+  assert.match(mainPs1, /mmi\.ptMinTrackSize\.X = 1;/);
+  assert.match(mainPs1, /\$form = New-HudForm/);
+  assert.match(mainPs1, /\$hitForm = New-HudForm/);
+  assert.match(mainPs1, /\$form\.add_Shown\(\{[\s\S]*Resize-HudToContent[\s\S]*Show-HitForm/);
+
+  assert.match(renderingPs1, /function Get-VerticalRailRowStrings\(\$Row\)/);
+  assert.match(renderingPs1, /function Measure-VerticalRailHudSize\(\$Texts\)[\s\S]*MeasureText\(\$items\.ResetVal/);
+  assert.match(renderingPs1, /\$w = \$maxContentW \+ \(\$m\.PadX \* 2\) \+ \(Scale-HudValue 2\)/);
+  assert.match(controlsPs1, /if \(\(\$form\.Width -ne \$desiredWidth\) -or \(\$form\.Height -ne \$desiredHeight\)\)/);
+});

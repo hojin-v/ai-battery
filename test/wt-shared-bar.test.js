@@ -1101,3 +1101,21 @@ test("WT fragment placement (top/left/right/bottom), Ubuntu fragment theme match
     assert.equal(endedSingle.reason, "ai-sessions-ended");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("PaneContext TriggerAttach preserves newly focused split pane and avoids panes[0] focus steal", () => {
+  const cs = fs.readFileSync(new URL("../vendor/PaneContext.cs", import.meta.url), "utf8");
+  const start = cs.indexOf("private static string TriggerAttach(");
+  const end = cs.indexOf("private static Dictionary<uint, ProcessEntry> SnapshotProcesses(");
+  assert.ok(start > 0 && end > start, "TriggerAttach method must exist in PaneContext.cs");
+  const body = cs.slice(start, end);
+
+  // Must wait generously for split shortcut modifiers (Alt+Shift) to release instead of aborting into cooldown.
+  assert.match(body, /for \(int i = 0; i < 40 && AnyModifierHeld\(\); i\+\+\) Thread\.Sleep\(20\);/);
+  // Must never force focus back onto panes[0] while a new split pane is initializing.
+  assert.doesNotMatch(body, /panes\[0\]\.SetFocus\(\)/);
+  assert.match(body, /panes\[panes\.Count - 1\]/);
+  // Must snapshot pre-attach focus and restore it after the bar pane appears in UIA.
+  assert.match(body, /savedRid = RuntimeIdString\(focusedBefore\)/);
+  assert.match(body, /livePanes\.Count > beforePaneCount/);
+  assert.match(body, /desired\.SetFocus\(\)/);
+});

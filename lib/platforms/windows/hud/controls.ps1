@@ -265,7 +265,7 @@ function Resize-HudToContent {
       $desiredWidth = Measure-HorizontalBrandHudWidth $script:latestHudTexts $font
       $desiredHeight = Scale-HudValue 34
     }
-    if (([math]::Abs($form.Width - $desiredWidth) -gt 1) -or ($form.Height -ne $desiredHeight)) {
+    if (($form.Width -ne $desiredWidth) -or ($form.Height -ne $desiredHeight)) {
       $form.Size = [System.Drawing.Size]::new($desiredWidth, $desiredHeight)
       $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
       $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
