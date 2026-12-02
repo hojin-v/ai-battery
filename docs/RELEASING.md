@@ -1,6 +1,11 @@
 # npm release
 
-The prepared version is **0.2.2**, following the published 0.2.1. Preparing or pushing this patch does not publish it to npm.
+The prepared version is **0.2.3**, following the published 0.2.2. Preparing or pushing this patch does not publish it to npm.
+
+## Fixes in 0.2.3
+
+- Add **Off (`off`)** as the first option in `ai-battery config`'s bar position tab (`표시 안 함 (off)` / `Off`, plus `--position off` on `config` and `setup`) to hide terminal battery status bars across Windows, WSL, Linux, and macOS while keeping the shared first header row (`model · dir · branch · changes · context`) and live HUD quota caching intact.
+- Bypass PTY/compositor wrapping for Codex (`ai-battery-run`, `codex-runner.js`), hide Claude/Gemini battery rows while preserving cache capture and headers, suppress/auto-close Windows Terminal shared split bars, and fold tmux battery rows automatically when `barPosition` is set to `off`, without changing `bottom`/`auto` setup defaults or `ai-battery split off` behavior.
 
 ## Fixes in 0.2.2
 
@@ -64,16 +69,16 @@ The active runner keeps its Python code until the next launch. Updating the CLI 
 ```text
 npm run check
 npm run smoke:linux
-mkdir -p .cache/releases/0.2.2
+mkdir -p .cache/releases/0.2.3
 npm pack --dry-run --json
-npm pack --pack-destination .cache/releases/0.2.2 --json
+npm pack --pack-destination .cache/releases/0.2.3 --json
 ```
 
 The regression suite includes real PTYs: an already-running wrapped Codex remains interactive during setup, the same Bash command cache launches it again, a fresh shell displays the usage row, and an attached tmux client displays the bar after live setup. An open wrapper reader retains its old bytes, compatibility command paths and recovery backups survive, and user Codex/shell/tmux settings are compared exactly.
 
 POSIX screen regressions replay actual output into a terminal emulator and inspect the rendered rows, cursor and scrollback. They cover repeated Korean error rows, narrow widths, wide/combining characters, control sequences, shorter replacement text, resize and keyboard input through a live PTY.
 
-Install the published 0.2.1 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.2.2 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.2.2/`.
+Install the published 0.2.2 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.2.3 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.2.3/`.
 
 The Linux GUI smoke test opens the actual popup in an isolated GNOME 50.1 Wayland session, verifies zero border width for the content and box pointer, and saves a screenshot. It also checks shared macOS SVG size, provider visibility, extension fallback/reconnect and shutdown. Native Windows/macOS runtime tests require their respective environments; platform-neutral regressions still run here.
 
@@ -85,16 +90,16 @@ Inspect the tarball for runtime modules, stable bin entrypoints and required pla
 
 ```text
 npm whoami
-npm publish .cache/releases/0.2.2/ai-battery-0.2.2.tgz --access public --tag latest
+npm publish .cache/releases/0.2.3/ai-battery-0.2.3.tgz --access public --tag latest
 npm view ai-battery version dist-tags --json
 ```
 
-Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.2.2 is already published, increment the version and repeat verification. Tag the tested commit `v0.2.2` after publication.
+Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.2.3 is already published, increment the version and repeat verification. Tag the tested commit `v0.2.3` after publication.
 
 ## Update and enable terminal display
 
 ```text
-npm install -g ai-battery@0.2.2
+npm install -g ai-battery@0.2.3
 ai-battery setup
 ai-battery setup tmux
 tmux

@@ -148,6 +148,10 @@ test("tmux applies top-to-bottom position changes and restores the inherited pos
   await f.until(() => position() === "bottom");
   config("top");
   await f.until(() => position() === "top");
+  config("off");
+  await f.until(() => f.status() === "on");
+  config("top");
+  await f.until(() => f.status() === "2");
   f.control("stop");
   assert.equal(position(), "top");
   assert.equal(f.tmux("show-options", "-v", "-t", "main", "status-position"), "");

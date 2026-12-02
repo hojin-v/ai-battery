@@ -250,6 +250,8 @@ def slice_ansi(text, start_col, width):
 
 def normalize_bar_position(pos):
     val = str(pos or "").strip().lower()
+    if val in ("off", "none", "hidden", "hide"):
+        return "off"
     if val in ("top", "up", "t"):
         return "top"
     if val in ("left", "l"):
@@ -925,6 +927,10 @@ def main():
     if tmux_status_bar_active():
         os.execvp(command[0], command)
 
+    bar_position = read_bar_position()
+    if bar_position == "off":
+        os.execvp(command[0], command)
+
     if not os.isatty(sys.stdin.fileno()) or not os.isatty(sys.stdout.fileno()):
         print(
             "ai-battery-run: stdin/stdout is not a real terminal.\n"
@@ -934,7 +940,6 @@ def main():
         raise SystemExit(2)
 
     active_provider = command_provider if command_provider in ("codex", "claude", "antigravity") else None
-    bar_position = read_bar_position()
     sidebar_width = read_sidebar_width()
     shared_bar = SharedBarBridge(active_provider, os.getpid())
     cols, rows = term_size()

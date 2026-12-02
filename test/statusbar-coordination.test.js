@@ -382,3 +382,89 @@ test("split layout (left 1, right stacked 2) coordinates full-window edge slices
   assert.equal(noRect.edgeSessions.length, 1);
   assert.equal(noRect.isEdgeMember, true);
 });
+
+test("barPosition off hides battery rows while keeping headers, HUD cache, and direct runner execution", t => {
+  const f = fixture(t);
+
+  // config --position off persists off and split off still disables splitBar mode
+  const cfgRes = spawnSync(process.execPath, [cli, "config", "--position", "off", "--json"], { env: f.env, encoding: "utf8", timeout: 8000 });
+  assert.equal(cfgRes.status, 0, cfgRes.stderr);
+  const cfg = JSON.parse(cfgRes.stdout);
+  assert.equal(cfg.barPosition, "off");
+  assert.equal(cfg.splitBarPosition, "off");
+  assert.equal(readConfiguredBarPosition(f.env), "off");
+
+  const splitOffRes = spawnSync(process.execPath, [cli, "split", "off", "--json"], { env: f.env, encoding: "utf8", timeout: 8000 });
+  assert.equal(splitOffRes.status, 0, splitOffRes.stderr);
+  assert.equal(JSON.parse(splitOffRes.stdout).mode, "off");
+
+  const badSplitPos = spawnSync(process.execPath, [cli, "split", "position", "off"], { env: f.env, encoding: "utf8", timeout: 8000 });
+  assert.equal(badSplitPos.status, 1);
+
+  // paneUsageDecision suppresses both per-pane usage and shared-bar auto-attach when barPosition is off
+  let triggerCalls = 0;
+  const offDecision = paneUsageDecision("codex", {
+    env: { ...f.env, AI_BATTERY_BAR_POSITION: "off" },
+    platform: "win32",
+    isAlive: () => true,
+    resolveContext: () => ({ window: 9, tab: "t", console: 1, paneCount: 2, foreground: true, ownerPid: process.pid }),
+    resolveTrigger: () => ({ key: "f24", vk: 135 }),
+    triggerAttach: () => { triggerCalls += 1; return true; }
+  });
+  assert.equal(offDecision.showUsage, false);
+  assert.equal(triggerCalls, 0);
+
+  // capture-claude: updates HUD cache and prints only the 1st header row (no battery row)
+  const claudePayload = JSON.stringify({
+    session_id: "sess-off-1",
+    model: { display_name: "Claude Sonnet" },
+    workspace: { current_dir: f.root },
+    context_window: { remaining_percentage: 82 },
+    rate_limits: { five_hour: { used_percentage: 25, resets_at: Math.floor(Date.now() / 1000) + 3600 } }
+  });
+  const claudeCap = spawnSync(process.execPath, [cli, "capture-claude", "--no-color"], {
+    env: f.env, input: claudePayload, encoding: "utf8", timeout: 8000
+  });
+  assert.equal(claudeCap.status, 0, claudeCap.stderr);
+  const claudeLines = claudeCap.stdout.trim().split("\n").filter(Boolean);
+  assert.equal(claudeLines.length, 1, `expected only header line, got: ${claudeCap.stdout}`);
+  assert.match(claudeLines[0], /Claude Sonnet/);
+  assert.doesNotMatch(claudeCap.stdout, /75%/);
+  const claudeCache = JSON.parse(fs.readFileSync(path.join(f.env.AI_BATTERY_SHARED_USAGE_STATE_DIR, "claude-statusline.json"), "utf8"));
+  assert.equal(claudeCache.rateLimits.fiveHour.used_percentage, 25);
+
+  // capture-antigravity: updates HUD cache and prints only the 1st header row (no battery row)
+  const agyPayload = JSON.stringify({
+    session_id: "agy-off-1",
+    model: { id: "gemini-2.5-pro", display_name: "Gemini 2.5 Pro" },
+    workspace: { current_dir: f.root },
+    context_window: { remaining_percentage: 91 },
+    quota: { "gemini_5h": { remaining_fraction: 0.64, reset_in_seconds: 3600 } }
+  });
+  const agyCap = spawnSync(process.execPath, [cli, "capture-antigravity", "--no-color"], {
+    env: f.env, input: agyPayload, encoding: "utf8", timeout: 8000
+  });
+  assert.equal(agyCap.status, 0, agyCap.stderr);
+  const agyLines = agyCap.stdout.trim().split("\n").filter(Boolean);
+  assert.equal(agyLines.length, 1, `expected only header line, got: ${agyCap.stdout}`);
+  assert.match(agyLines[0], /Gemini 2\.5 Pro/);
+  assert.doesNotMatch(agyCap.stdout, /64%/);
+  const agyCache = JSON.parse(fs.readFileSync(path.join(f.env.AI_BATTERY_STATE_DIR, "antigravity-statusline.json"), "utf8"));
+  assert.equal(agyCache.percentRemaining, 64);
+
+  // HUD snapshot (--json) still receives live Claude and Gemini percentages when barPosition is off
+  const hudSnapshot = spawnSync(process.execPath, [cli, "--json"], { env: f.env, encoding: "utf8", timeout: 8000 });
+  assert.equal(hudSnapshot.status, 0, hudSnapshot.stderr);
+  const results = JSON.parse(hudSnapshot.stdout).results;
+  assert.equal(results.find(r => r.provider === "claude")?.percentRemaining, 75);
+  assert.equal(results.find(r => r.provider === "antigravity")?.percentRemaining, 64);
+
+  // POSIX ai-battery-run execs child directly (even without a TTY) when barPosition is off
+  if (posix) {
+    const runRes = spawnSync(runner, ["--", process.execPath, "-e", "console.log('DIRECT_OK')"], {
+      env: f.env, encoding: "utf8", timeout: 8000
+    });
+    assert.equal(runRes.status, 0, runRes.stderr);
+    assert.equal(runRes.stdout.trim(), "DIRECT_OK");
+  }
+});

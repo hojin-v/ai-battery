@@ -72,7 +72,7 @@ Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모�
 Windows Terminal에서는 Windows·WSL에서 `ai-battery setup` 후 **분할 화면에서 AI(`codex`·`claude`·`agy`)가 하나라도 실행 중이면 창 전체 가장자리에 통합 바가 자동으로 표시**됩니다. 반대쪽 분할 pane이 일반 셸이거나 Windows와 WSL을 함께 사용해도 창 전체 기준으로 깔끔하게 통합되며, 실행 중인 AI를 모두 종료하거나 분할을 닫아 단일 화면으로 돌아가면 통합 바가 자동으로 닫히고 입력 포커스와 개별 표시를 복원합니다.
 
 ```bash
-ai-battery config --position right  # 상태바 위치: bottom / top / left / right
+ai-battery config --position right  # 상태바 위치: off / bottom / top / left / right
 ai-battery split                    # 분할 화면 통합 바 상태 확인
 ai-battery split top                # 통합 바 위치만 별도 지정
 ai-battery split manual             # 자동 표시 끄기 (수동 전환)
@@ -132,10 +132,10 @@ ai-battery setup claude gemini
 tmux
 ```
 
-터미널 배터리 행을 접고 HUD만 함께 사용할 수도 있습니다.
+터미널 배터리 상태바를 끄고 HUD만 함께 사용할 수도 있습니다. `ai-battery config`의 상태바 위치에서 `표시 안 함 (off)`을 선택하거나 아래 명령을 실행하세요.
 
 ```bash
-ai-battery setup claude gemini --no-usage-row
+ai-battery config --position off
 ai-battery hud
 ```
 

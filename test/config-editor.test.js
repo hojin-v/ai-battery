@@ -210,3 +210,26 @@ test("editDisplayConfig switches to bar position section via Tab and saves updat
   assert.equal(result.barPositionChanged, true);
   assert.equal(result.barPosition, "left");
 });
+
+test("editDisplayConfig lists off as the first bar position item and saves off with mockup", async t => {
+  const editor = await editorTerminal(t, "ko");
+  editor.input.emit("keypress", "\t", { name: "tab" });
+  await editor.flush();
+  const initialLines = editor.lines();
+  const offIndex = initialLines.findIndex(line => line.includes("[ ] 표시 안 함 (off)"));
+  const bottomIndex = initialLines.findIndex(line => line.includes("[x] 하단 (bottom)"));
+  assert.ok(offIndex >= 0, `expected off item in: ${initialLines.join("\n")}`);
+  assert.equal(bottomIndex, offIndex + 1, "off must be the first item directly above bottom");
+
+  editor.input.emit("keypress", "", { name: "up" });
+  await editor.flush();
+  const offScreen = editor.lines().join("\n");
+  assert.match(offScreen, /\[x\] 표시 안 함 \(off\)/);
+  assert.match(offScreen, /상태바 표시 안 함/);
+  assert.doesNotMatch(offScreen, /Gemini 50%/);
+
+  editor.input.emit("keypress", "\r", { name: "return" });
+  const result = await editor.done;
+  assert.equal(result.barPositionChanged, true);
+  assert.equal(result.barPosition, "off");
+});
