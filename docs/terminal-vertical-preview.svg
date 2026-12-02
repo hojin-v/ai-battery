@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="310" viewBox="0 0 1120 310" role="img">
+<title>Vertical TUI sidebar (left/right) and full-window split unified bar in Windows Terminal</title>
+<rect width="1120" height="310" rx="12" fill="#111318"/>
+<!-- Left card: Split panes + Right vertical rail -->
+<text x="24" y="28" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" fill="#9ba5b5">VERTICAL TUI BAR (left / right) · split unified rail</text>
+<rect x="24" y="40" width="524" height="250" rx="8" fill="#0c0c0c" stroke="#2e3440"/>
+<rect x="24" y="40" width="524" height="24" rx="8" fill="#1f232b"/>
+<rect x="24" y="54" width="524" height="10" fill="#1f232b"/>
+<circle cx="40" cy="52" r="4" fill="#4b5563"/>
+<text x="54" y="56" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#cbd5e1">Windows Terminal · Split + Right Rail</text>
+<!-- Pane 1 (left) -->
+<text x="38" y="88" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" font-weight="700" fill="#60a5fa">Antigravity CLI</text>
+<text x="38" y="106" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#9ba5b5">Gemini Pro high · ~/project</text>
+<text x="38" y="256" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#6b7280">&gt; Ask Gemini...</text>
+<text x="38" y="276" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#9ba5b5">Gemini Pro high · 83% context left</text>
+<!-- Split divider between Pane 1 & Pane 2 -->
+<line x1="258" y1="64" x2="258" y2="290" stroke="#2e3440"/>
+<!-- Pane 2 (middle) -->
+<text x="272" y="88" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" font-weight="700" fill="#edf0f5">&gt;_ OpenAI Codex</text>
+<text x="272" y="106" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#9ba5b5">~/project</text>
+<text x="272" y="256" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#6b7280">&gt; Ask Codex to do anything</text>
+<text x="272" y="276" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#9ba5b5">GPT high · main · 100% context left</text>
+<!-- Unified right vertical bar pane -->
+<line x1="486" y1="64" x2="486" y2="290" stroke="#3b82f6" stroke-width="1.2"/>
+<text x="517" y="80" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" font-weight="700" fill="#60a5fa">AGY</text>
+<rect x="513" y="86" width="8" height="24" rx="1" fill="#22c55e"/>
+<text x="517" y="124" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" font-weight="700" fill="#22c55e">84%</text>
+<text x="517" y="137" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#6b7280">5h</text>
+<text x="517" y="150" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#e5e7eb">18:43</text>
+<text x="517" y="163" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#6b7280">7d</text>
+<text x="517" y="176" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#e5e7eb">25%</text>
+<line x1="498" y1="184" x2="536" y2="184" stroke="#4b5563"/>
+<text x="517" y="198" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" font-weight="700" fill="#edf0f5">CDX</text>
+<rect x="513" y="204" width="8" height="24" rx="1" fill="#22c55e"/>
+<text x="517" y="242" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" font-weight="700" fill="#22c55e">100%</text>
+<text x="517" y="255" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#6b7280">5h</text>
+<text x="517" y="268" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#e5e7eb">--:--</text>
+<text x="517" y="281" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#9ba5b5">7d 39%</text>
+
+<!-- Right card: 2x2 Split panes + Full-window bottom/top unified bar -->
+<text x="572" y="28" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" fill="#9ba5b5">FULL-WINDOW SPLIT BAR (bottom / top) · auto attach &amp; restore</text>
+<rect x="572" y="40" width="524" height="250" rx="8" fill="#0c0c0c" stroke="#2e3440"/>
+<rect x="572" y="40" width="524" height="24" rx="8" fill="#1f232b"/>
+<rect x="572" y="54" width="524" height="10" fill="#1f232b"/>
+<circle cx="588" cy="52" r="4" fill="#4b5563"/>
+<text x="602" y="56" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#cbd5e1">Windows Terminal · 2×2 Grid + Unified Bottom Bar</text>
+<!-- 2x2 grid lines -->
+<line x1="834" y1="64" x2="834" y2="258" stroke="#2e3440"/>
+<line x1="572" y1="161" x2="1096" y2="161" stroke="#2e3440"/>
+<!-- Top-left pane: Gemini -->
+<text x="588" y="88" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" font-weight="700" fill="#60a5fa">Antigravity CLI</text>
+<text x="588" y="146" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#9ba5b5">Gemini Pro high · 100% context left</text>
+<!-- Top-right pane: Claude -->
+<text x="850" y="88" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" font-weight="700" fill="#f97316">Claude Code</text>
+<text x="850" y="146" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#9ba5b5">Opus high · 92% context left</text>
+<!-- Bottom-left pane: WSL Codex -->
+<text x="588" y="185" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" font-weight="700" fill="#edf0f5">WSL · OpenAI Codex</text>
+<text x="588" y="243" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" fill="#9ba5b5">GPT high · ~/project</text>
+<!-- Bottom-right pane: Shell -->
+<text x="850" y="185" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" fill="#9ba5b5">PS C:\Users\dev\project&gt;</text>
+<text x="850" y="205" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#6b7280">npm test</text>
+<!-- Unified full-window bottom bar -->
+<line x1="572" y1="258" x2="1096" y2="258" stroke="#3b82f6" stroke-width="1.2"/>
+<text x="586" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#edf0f5">Gemini</text>
+<rect x="634" y="268" width="3" height="11" fill="#22c55e"/><rect x="639" y="268" width="3" height="11" fill="#22c55e"/><rect x="644" y="268" width="3" height="11" fill="#22c55e"/><rect x="649" y="268" width="3" height="11" fill="#22c55e"/><rect x="654" y="268" width="3" height="11" fill="#526052"/>
+<text x="663" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#edf0f5">84% │ 5h 18:43 │ 7d 25%</text>
+<text x="828" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#6b7280">┃</text>
+<text x="842" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#edf0f5">Codex</text>
+<rect x="884" y="268" width="3" height="11" fill="#22c55e"/><rect x="889" y="268" width="3" height="11" fill="#22c55e"/><rect x="894" y="268" width="3" height="11" fill="#22c55e"/><rect x="899" y="268" width="3" height="11" fill="#22c55e"/><rect x="904" y="268" width="3" height="11" fill="#22c55e"/>
+<text x="913" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#edf0f5">100% │ 7d 39%</text>
+<text x="1010" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#6b7280">┃</text>
+<text x="1024" y="278" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#f97316">Claude 36%</text>
+</svg>

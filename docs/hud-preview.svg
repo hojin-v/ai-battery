@@ -118,27 +118,50 @@
 <text x="430" y="281" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" fill="#c8c8ce">Quit</text>
 <rect x="532" y="48" width="488" height="254" rx="10" fill="#252d3d"/>
 <path d="M532 216L1020 112V302H532Z" fill="#333e53"/>
-<text x="551" y="78" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" fill="#c7d0e2">Floating HUD</text>
-<text x="551" y="102" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#aab5c8">Transparent · drag to move</text>
+<text x="551" y="72" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12" fill="#c7d0e2">Icon HUD (default) · transparent · drag to move</text>
+<!-- Default Windows/WSL Icon HUD pill -->
+<rect x="551" y="84" width="234" height="44" rx="10" fill="#131722" fill-opacity="0.88" stroke="#ffffff" stroke-opacity="0.16"/>
+<g transform="translate(564 93) scale(0.059375)"><path d="m297.06 130.97c7.26-21.79 4.76-45.66-6.85-65.48-17.46-30.4-52.56-46.04-86.84-38.68-15.25-17.18-37.16-26.95-60.13-26.81-35.04-.08-66.13 22.48-76.91 55.82-22.51 4.61-41.94 18.7-53.31 38.67-17.59 30.32-13.58 68.54 9.92 94.54-7.26 21.79-4.76 45.66 6.85 65.48 17.46 30.4 52.56 46.04 86.84 38.68 15.24 17.18 37.16 26.95 60.13 26.8 35.06.09 66.16-22.49 76.94-55.86 22.51-4.61 41.94-18.7 53.31-38.67 17.57-30.32 13.55-68.51-9.94-94.51z" fill="#e5e7eb"/></g>
+<rect x="590" y="95" width="28" height="6" rx="3" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.1"/>
+<rect x="592" y="96.8" width="18" height="2.4" rx="1.2" fill="#30D158"/>
+<text x="604" y="117" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10.5" font-weight="700" fill="#e5e7eb">71%</text>
+<circle cx="644" cy="105" r="9" fill="#d97706" fill-opacity="0.22"/><text x="644" y="109" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" font-weight="700" fill="#f97316">✳</text>
+<rect x="659" y="95" width="28" height="6" rx="3" fill="none" stroke="#ffffff" stroke-opacity="0.36" stroke-width="1.1"/>
+<rect x="661" y="96.8" width="10" height="2.4" rx="1.2" fill="#FF9F0A"/>
+<text x="673" y="117" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10.5" font-weight="700" fill="#ffffff">36%</text>
+<circle cx="713" cy="105" r="9" fill="#3186ff" fill-opacity="0.22"/><text x="713" y="109" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" font-weight="700" fill="#60a5fa">A</text>
+<rect x="728" y="95" width="28" height="6" rx="3" fill="none" stroke="#ffffff" stroke-opacity="0.36" stroke-width="1.1"/>
+<rect x="730" y="96.8" width="24" height="2.4" rx="1.2" fill="#30D158"/>
+<text x="742" y="117" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10.5" font-weight="700" fill="#ffffff">98%</text>
+<!-- Compact stack HUD preview -->
+<text x="551" y="152" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="11" fill="#aab5c8">Stack / Rail modes (optional)</text>
+<text x="555" y="178" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="13" fill="#9ba5b5">Codex</text>
+<rect x="615" y="167" width="36" height="14" fill="#2e2e2e" stroke="#a0a0a0"/>
+<rect x="618" y="170" width="22" height="8" fill="#50dc78"/>
+<text x="660" y="178" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12.5" fill="#9ba5b5">71% │ 5h 18:34 │ 7d 82%</text>
+<text x="555" y="206" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="13" fill="#edf0f5">Claude</text>
+<rect x="615" y="195" width="36" height="14" fill="#2e2e2e" stroke="#a0a0a0"/>
+<rect x="618" y="198" width="12" height="8" fill="#ff9e43"/>
+<text x="660" y="206" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12.5" fill="#edf0f5">36% │ 5h 18:34 │ 7d 59%</text>
+<text x="555" y="234" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="13" fill="#edf0f5">Gemini</text>
+<rect x="615" y="223" width="36" height="14" fill="#2e2e2e" stroke="#a0a0a0"/>
+<rect x="618" y="226" width="30" height="8" fill="#50dc78"/>
+<text x="660" y="234" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="12.5" fill="#edf0f5">98% │ 5h 18:34 │ 7d 67%</text>
+<!-- Vertical rail HUD mini preview on far right -->
+<rect x="938" y="84" width="64" height="176" rx="8" fill="#131722" fill-opacity="0.88" stroke="#ffffff" stroke-opacity="0.16"/>
+<text x="970" y="102" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" font-weight="700" fill="#60a5fa">AGY</text>
+<rect x="967" y="107" width="6" height="16" rx="1" fill="#30D158"/>
+<text x="970" y="134" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="9.5" fill="#30D158">98%</text>
+<line x1="950" y1="142" x2="990" y2="142" stroke="#4b5563"/>
+<text x="970" y="156" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" font-weight="700" fill="#edf0f5">CDX</text>
+<rect x="967" y="161" width="6" height="16" rx="1" fill="#30D158"/>
+<text x="970" y="188" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="9.5" fill="#9ba5b5">71%</text>
+<line x1="950" y1="196" x2="990" y2="196" stroke="#4b5563"/>
+<text x="970" y="210" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="10" font-weight="700" fill="#f97316">CLD</text>
+<rect x="967" y="215" width="6" height="16" rx="1" fill="#FF9F0A"/>
+<text x="970" y="242" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="9.5" fill="#FF9F0A">36%</text>
 <rect x="532" y="276" width="488" height="26" rx="6" fill="#172030"/>
 <rect x="730" y="283" width="12" height="12" rx="2" fill="#8d9bb2"/>
 <rect x="755" y="283" width="12" height="12" rx="2" fill="#8d9bb2"/>
 <rect x="780" y="283" width="12" height="12" rx="2" fill="#8d9bb2"/>
-<text x="561" y="150" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="15" fill="#9ba5b5">Codex</text>
-<rect x="636" y="137" width="41" height="16" fill="#2e2e2e" stroke="#a0a0a0"/>
-<rect x="639" y="140" width="25" height="10" fill="#50dc78"/>
-<rect x="678" y="142" width="3" height="6" fill="#a0a0a0"/>
-<text x="645" y="150" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="13" fill="#9ba5b5">71</text>
-<text x="696" y="150" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="15" fill="#9ba5b5">│ 5h 18:34 │ 7d 82%</text>
-<text x="561" y="183" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="15" fill="#edf0f5">Claude</text>
-<rect x="636" y="170" width="41" height="16" fill="#2e2e2e" stroke="#a0a0a0"/>
-<rect x="639" y="173" width="13" height="10" fill="#ff9e43"/>
-<rect x="678" y="175" width="3" height="6" fill="#a0a0a0"/>
-<text x="645" y="183" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="13" fill="#edf0f5">36</text>
-<text x="696" y="183" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="15" fill="#edf0f5">│ 5h 18:34 │ 7d 59%</text>
-<text x="561" y="216" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="15" fill="#edf0f5">Gemini</text>
-<rect x="636" y="203" width="41" height="16" fill="#2e2e2e" stroke="#a0a0a0"/>
-<rect x="639" y="206" width="34" height="10" fill="#50dc78"/>
-<rect x="678" y="208" width="3" height="6" fill="#a0a0a0"/>
-<text x="645" y="216" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="13" fill="#edf0f5">98</text>
-<text x="696" y="216" font-family="ui-monospace, 'DejaVu Sans Mono', Consolas, monospace" font-size="15" fill="#edf0f5">│ 5h 18:34 │ 7d 67%</text></svg>
+</svg>

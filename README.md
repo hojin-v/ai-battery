@@ -63,28 +63,32 @@ Codex는 내장 statusline, Claude·Gemini는 hook으로 첫 행을 그립니다
 
 Gemini(agy)는 기본 인라인 모드와 `/config`의 전체 화면 모드 모두 자체 statusline에 첫 행과 사용량 행을 표시합니다. `setup gemini`는 렌더링 모드를 유지하며 터미널 연동 HUD를 추가하지 않습니다. [agy 렌더링 모드](https://antigravity.google/docs/settings?tab=cli)
 
-Windows Terminal에서는 Windows·WSL 각각 `ai-battery setup` 후 **같은 탭의 두 pane 이상에서 AI를 실행하면 통합 바가 자동으로 표시**됩니다. 각 AI pane에는 첫 행이 남고, 터미널 창 가장자리의 얇은 공통 바에 사용량을 함께 표시합니다. 별도 탭이나 분할 pane을 만들지 않아 작업 pane의 너비와 입력 포커스를 유지합니다. 같은 도구를 여러 pane에서 실행하거나 Windows와 WSL을 함께 사용해도 동작합니다.
+### 상태바 위치 · 분할 화면 통합 바
 
-분할을 닫거나 AI를 종료해 실행 중인 AI pane이 하나 이하로 줄면 바가 자동으로 닫히고 개별 표시로 복귀합니다. 통합 바는 실행 중인 pane의 터미널 프로필 색상을 따르며, 다른 탭을 선택하거나 창을 최소화하면 숨겨집니다. 명령 팔레트(Ctrl+Shift+P)의 **AI Battery: Attach shared status bar**는 기존 전용 pane 방식을 수동으로 실행합니다.
+터미널 상태바는 **`bottom` · `top`**(가로 1줄)과 **`left` · `right`**(세로 배터리 레일) 4방향을 모두 지원합니다.
 
-```powershell
-ai-battery split        # 분할 화면 통합 바 상태 확인
-ai-battery split manual # 자동 표시 끄기 (수동 유지)
-ai-battery split off    # 통합 바 끄기 (각 pane 개별 표시)
-ai-battery config --position left  # 개별 상태바: bottom/top/left/right
-ai-battery split top               # 통합 바의 위치만 별도 지정
+<img src="docs/terminal-vertical-preview.svg" alt="세로 TUI 상태바(left/right) 및 Windows Terminal 분할 화면 창 전체 통합 바 예시" width="1100">
+
+Windows Terminal에서는 Windows·WSL에서 `ai-battery setup` 후 **분할 화면에서 AI(`codex`·`claude`·`agy`)가 하나라도 실행 중이면 창 전체 가장자리에 통합 바가 자동으로 표시**됩니다. 반대쪽 분할 pane이 일반 셸이거나 Windows와 WSL을 함께 사용해도 창 전체 기준으로 깔끔하게 통합되며, 실행 중인 AI를 모두 종료하거나 분할을 닫아 단일 화면으로 돌아가면 통합 바가 자동으로 닫히고 입력 포커스와 개별 표시를 복원합니다.
+
+```bash
+ai-battery config --position right  # 상태바 위치: bottom / top / left / right
+ai-battery split                    # 분할 화면 통합 바 상태 확인
+ai-battery split top                # 통합 바 위치만 별도 지정
+ai-battery split manual             # 자동 표시 끄기 (수동 전환)
+ai-battery split off                # 통합 바 끄기 (각 pane 개별 표시)
 ```
 
-위치 변경 후 새 AI 세션부터 적용됩니다. Claude·Gemini는 setup이 설치한 실행 래퍼가 PATH에 반영되도록 새 셸을 열어 주세요. Linux·macOS·WSL의 tmux 공통 행은 위·아래 위치를 지원하며, 좌우 설정은 하단으로 표시합니다. 기존 전용 pane 방식은 `AI_BATTERY_SPLIT_BACKEND=wt-pane`으로 선택할 수 있습니다.
+위치 변경은 새 AI 세션부터 적용됩니다(실행 중인 통합 바는 자동으로 새 위치에 다시 표시됩니다). Linux·macOS·WSL의 tmux 공통 행은 상·하단 위치를 지원합니다.
 
 ## 운영체제별 UI
 
 | 환경 | 터미널 안 | 데스크톱 HUD |
 | --- | --- | --- |
-| Windows | 위치 설정 가능한 상태바·분할 공통 바 | 이동 가능한 투명 floating HUD, 또는 작업 표시줄 tray |
-| WSL | 위치 설정 가능한 상태바·Windows Terminal 공통 바·tmux 공통 행 | Windows 데스크톱에 같은 floating HUD |
-| Linux | 터미널 하단 배터리 행·statusline, tmux 공통 행 | GNOME 상단 패널과 상세 메뉴. 다른 데스크톱은 StatusNotifier 패널 |
-| macOS | 터미널 하단 배터리 행·statusline, tmux 공통 행 | 상단 메뉴바에 로고·짧은 배터리·퍼센트, 클릭하면 상세 메뉴 |
+| Windows | 4방향 상태바(가로·세로 레일) · Windows Terminal 분할 통합 바 | 투명 **icon HUD**(기본) · 세로 **rail** · 상세 **stack** · 작업 표시줄 **tray** |
+| WSL | 4방향 상태바(가로·세로 레일) · Windows Terminal 통합 바 · tmux 공통 행 | Windows 데스크톱에 같은 icon / rail / stack HUD |
+| Linux | 4방향 상태바 · tmux 공통 행 | GNOME 상단 패널과 상세 메뉴. 다른 데스크톱은 StatusNotifier 패널 |
+| macOS | 4방향 상태바 · tmux 공통 행 | 상단 메뉴바에 로고·짧은 배터리·퍼센트, 클릭하면 상세 메뉴 |
 
 ## HUD
 
@@ -92,18 +96,18 @@ ai-battery split top               # 통합 바의 위치만 별도 지정
 ai-battery hud
 ```
 
-<img src="docs/hud-preview.svg" alt="macOS와 Linux의 로고·배터리 패널 및 상세 메뉴, Windows와 WSL의 Codex·Claude·Gemini floating HUD 예시" width="1100">
+<img src="docs/hud-preview.svg" alt="macOS와 Linux의 로고·배터리 패널 및 상세 메뉴, Windows와 WSL의 기본 icon HUD와 stack·rail 모드 예시" width="1100">
 
-macOS·Linux는 Codex·Claude·Gemini 로고와 잔량을 패널에 표시합니다. 상세 메뉴에서는 배터리, 5h 리셋 시각, 7d 잔량을 확인합니다. Windows·WSL은 세 도구를 세로로 표시하는 투명 HUD를 사용하며, 드래그한 위치를 기억합니다.
+macOS·Linux는 Codex·Claude·Gemini 로고와 잔량을 패널에 표시하고, 클릭 시 상세 메뉴를 엽니다. Windows·WSL은 기본 **icon HUD**(로고·배터리·잔량)와 함께 세로 **rail**, 상세 **stack**, 작업 표시줄 **tray** 모드를 지원하며 드래그한 위치를 기억합니다.
 
 그림은 표시 예시입니다. 글꼴과 배치는 터미널·데스크톱 환경에 따라 달라질 수 있습니다.
 
 | 작업 | 명령 |
 | --- | --- |
 | HUD 시작·상태 확인·종료 | `ai-battery hud` · `ai-battery hud status` · `ai-battery hud stop` |
-| 로그인 시 자동 실행 | `ai-battery hud autostart on` |
-| 자동 실행 해제 | `ai-battery hud autostart off` |
+| Windows HUD 레이아웃 | `ai-battery hud icon` · `ai-battery hud rail` · `ai-battery hud stack` |
 | Windows tray 모드 | `ai-battery hud -Mode tray` |
+| 로그인 시 자동 실행 | `ai-battery hud autostart on` · `ai-battery hud autostart off` |
 | Windows 밝은·어두운 작업 표시줄 | `ai-battery hud light` · `ai-battery hud dark` |
 
 Linux에서 패널 구성 요소가 없다면 `sudo apt install gjs gir1.2-dbusmenu-glib-0.4`로 설치하세요. GNOME 표시 확장을 처음 설치한 뒤에는 로그아웃·로그인이 필요할 수 있습니다.
@@ -118,7 +122,7 @@ ai-battery config
 
 터미널 안에 설정창이 열립니다. **↑↓ 선택 · ←→ 순서 이동 · Space 표시/숨김 · Enter 저장 · Esc 취소**로 조작합니다. 체크된 도구만 표시되며, 미리보기에 선택한 순서와 표시 여부가 바로 반영됩니다. Enter를 누르면 TUI와 HUD에 함께 적용됩니다.
 
-Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. Windows Terminal 기본 분할은 같은 탭에 AI pane이 두 개 이상이면 통합 바가 자동 표시됩니다.
+Linux·macOS·WSL에서 분할창의 공통 행을 사용하려면 tmux를 설정하세요. 각 pane에는 모델·추론 수준 등의 첫 행이 남습니다. Windows Terminal 기본 분할은 AI가 하나 이상 실행 중이면 창 전체 통합 바가 자동 표시됩니다.
 
 tmux는 기존 상태줄을 유지하고 **해당 세션에서 AI가 실행 중일 때만 두 번째 행에 배터리**를 표시합니다. AI가 모두 종료되면 추가 행을 접습니다. 다른 tmux 세션이나 터미널에서 실행 중인 AI는 표시 조건에 포함하지 않습니다.
 
