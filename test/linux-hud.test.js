@@ -26,15 +26,29 @@ function fixture(t) {
 
 test("Linux HUD options accept desktop controls and reject Windows-specific options", () => {
   assert.deepEqual(parseLinuxHudArgs(["--interval", "2", "--provider", "codex", "start"]), {
-    action: "start", autostart: "status", interval: 2, provider: "codex", foreground: false, once: false
+    action: "start", autostart: "status", interval: 2, provider: "codex", layout: "panel", scale: 1, codexIcon: "white", railText: "white", foreground: false, once: false
   });
+  assert.equal(parseLinuxHudArgs(["rail", "black"]).railText, "black");
+  assert.equal(parseLinuxHudArgs(["rail", "light"]).railText, "black");
+  assert.equal(parseLinuxHudArgs(["rail", "dark"]).railText, "white");
+  assert.equal(parseLinuxHudArgs(["rail", "--text", "black"]).railText, "black");
+  assert.equal(parseLinuxHudArgs(["--codex-icon", "black"]).codexIcon, "black");
+  assert.equal(parseLinuxHudArgs(["--codex-icon=white"]).codexIcon, "white");
+  assert.equal(parseLinuxHudArgs(["rail"]).layout, "rail");
+  assert.equal(parseLinuxHudArgs(["--rail"]).layout, "rail");
+  assert.equal(parseLinuxHudArgs(["--layout", "rail"]).layout, "rail");
+  assert.equal(parseLinuxHudArgs(["--layout=rail"]).layout, "rail");
+  assert.equal(parseLinuxHudArgs(["--layout=panel"]).layout, "panel");
+  assert.equal(parseLinuxHudArgs(["rail", "--scale", "1.5"]).scale, 1.5);
+  assert.equal(parseLinuxHudArgs(["rail", "--scale=large"]).scale, 1.25);
+  assert.equal(parseLinuxHudArgs(["rail", "--size", "small"]).scale, 0.85);
   assert.equal(parseLinuxHudArgs(["autostart", "on"]).autostart, "on");
   assert.equal(parseLinuxHudArgs(["--stop"]).action, "stop");
   for (const provider of ["gemini", "antigravity", "agy"]) {
     assert.equal(parseLinuxHudArgs(["--provider", provider]).provider, "antigravity");
   }
   for (const args of [["--interval"], ["--interval", "0"], ["--interval", "Infinity"], ["--provider", "invalid"],
-    ["--dock-console"], ["--text", "white"], ["black"], ["start", "stop"], ["autostart", "invalid"]]) {
+    ["--layout", "stack"], ["--layout=invalid"], ["--scale", "0.1"], ["--scale=huge"], ["--codex-icon", "red"], ["--codex-icon=blue"], ["--text", "red"], ["--dock-console"], ["start", "stop"], ["autostart", "invalid"]]) {
     assert.throws(() => parseLinuxHudArgs(args), /ai-battery hud --help/);
   }
 });
@@ -287,7 +301,7 @@ async function linuxSessionScenario() {
     assert.ok(view.labels.includes("새로고침"));
     assert.ok(view.labels.includes("AI Battery 종료"));
     const artwork = fs.readFileSync(initial.icon, "utf8");
-    assert.match(artwork, /#000000/);
+    assert.match(artwork, /#FFFFFF/);
     assert.match(artwork, /#D97706/);
     assert.equal(fs.readFileSync(initial.detailImage, "utf8"), fs.readFileSync(path.join(env.AI_BATTERY_STATE_DIR, "macos-menu-detail.svg"), "utf8"));
     assert.match(fs.readFileSync(initial.detailImage, "utf8"), /width="392"/);
@@ -355,4 +369,86 @@ test("native Linux HUD registers, refreshes and reconnects on an isolated deskto
   });
   assert.equal(result.status, 0, `${result.error || ""}\n${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /Linux panel registration/);
+});
+
+test("Linux and macOS rail HUD options, autostart, process matching, and SVG rendering work", async (t) => {
+  const f = fixture(t);
+  const { renderRailImage, renderMenuBarImage } = await import("../lib/cli.js");
+  const { createMacHudPlatform } = await import("../lib/platforms/macos/hud.js");
+
+  const prevStateDir = process.env.AI_BATTERY_STATE_DIR;
+  process.env.AI_BATTERY_STATE_DIR = f.env.AI_BATTERY_STATE_DIR;
+  t.after(() => {
+    if (prevStateDir === undefined) delete process.env.AI_BATTERY_STATE_DIR;
+    else process.env.AI_BATTERY_STATE_DIR = prevStateDir;
+  });
+
+  const defaultMenuSvg = fs.readFileSync(renderMenuBarImage({
+    results: [{ provider: "codex", ok: true, running: true, percentRemaining: 80 }]
+  }), "utf8");
+  assert.match(defaultMenuSvg, /fill="#FFFFFF"/);
+  assert.doesNotMatch(defaultMenuSvg, /fill="#000000"/);
+
+  const blackMenuSvg = fs.readFileSync(renderMenuBarImage({
+    results: [{ provider: "codex", ok: true, running: true, percentRemaining: 80 }]
+  }, { codexIcon: "black" }), "utf8");
+  assert.match(blackMenuSvg, /fill="#000000"/);
+
+  const blackPanelTextSvg = fs.readFileSync(renderMenuBarImage({
+    results: [{ provider: "codex", ok: true, running: true, percentRemaining: 80 }]
+  }, { text: "black" }), "utf8");
+  assert.match(blackPanelTextSvg, /fill="#000000"/);
+  assert.match(blackPanelTextSvg, /stroke="#141418"/);
+  assert.match(blackPanelTextSvg, /fill="#141418"/);
+
+  const darkTextSvg = fs.readFileSync(renderRailImage({
+    results: [{ provider: "codex", ok: true, running: true, percentRemaining: 76 }]
+  }, { text: "black" }), "utf8");
+  assert.match(darkTextSvg, /fill="#141418"/);
+
+  const svgPath = renderRailImage({
+    results: [
+      { provider: "codex", ok: true, running: true, percentRemaining: 76, primary: { windowMinutes: 300, resetAt: "2026-12-02T12:00:00Z" }, secondary: { windowMinutes: 10080, remainingPercent: 88 } },
+      { provider: "claude", ok: true, running: false, percentRemaining: 42, primary: { windowMinutes: 300 }, secondary: { windowMinutes: 10080, remainingPercent: 60 } },
+      { provider: "antigravity", ok: true, running: true, percentRemaining: 19, primary: { windowMinutes: 300 }, secondary: { windowMinutes: 10080, remainingPercent: 30 } }
+    ]
+  }, { scale: 1.5 });
+  const svg = fs.readFileSync(svgPath, "utf8");
+  assert.match(svg, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="66" height="566" viewBox="0 0 44 377"/);
+  assert.doesNotMatch(svg, /fill="#1C1C20"/);
+  assert.match(svg, />CDX</);
+  assert.match(svg, />CLD</);
+  assert.match(svg, />AGY</);
+  assert.match(svg, />76%</);
+  assert.match(svg, />88%</);
+
+  assert.notEqual(linuxHudBusName("/private/state/ai-battery", "panel"), linuxHudBusName("/private/state/ai-battery", "rail"));
+
+  const desktop = f.hud.linuxAutostartEnable(parseLinuxHudArgs(["rail", "--interval", "5", "--provider", "codex", "--scale", "1.25"]));
+  assert.equal(path.basename(desktop), "ai-battery-hud-rail.desktop");
+  const desktopText = fs.readFileSync(desktop, "utf8");
+  assert.match(desktopText, /--layout/);
+  assert.match(desktopText, /rail/);
+  assert.match(desktopText, /--scale/);
+  assert.match(desktopText, /1\.25/);
+  f.hud.linuxAutostartDisable("rail");
+
+  const macHud = createMacHudPlatform({
+    macStatusPath: path.join(source, "bin", "ai-battery-macos-status.applescript"),
+    macRailPath: path.join(source, "bin", "ai-battery-macos-rail.applescript"),
+    relevantEnvPrefix: () => "",
+    scriptDir: path.join(source, "bin"),
+    shellQuote: v => `'${v}'`,
+    home: f.home,
+    runLaunchctl: () => ({ status: 0 })
+  });
+  assert.equal(macHud.macHudCommandMatches("osascript /app/bin/ai-battery-macos-rail.applescript 'node cli --rail-image'"), true);
+  assert.equal(macHud.macHudCommandMatches("osascript /app/bin/ai-battery-macos-rail.applescript 'node cli --rail-image'", "menu-bar"), false);
+  assert.equal(macHud.macHudCommandMatches("osascript /app/bin/ai-battery-macos-rail.applescript 'node cli'"), false);
+  const plist = macHud.macAutostartEnable({ interval: 3, provider: "all", layout: "rail", scale: 1.5 });
+  assert.equal(path.basename(plist), "com.ai-battery.hud.rail.plist");
+  const plistText = fs.readFileSync(plist, "utf8");
+  assert.match(plistText, /<string>--layout<\/string>\s*<string>rail<\/string>/);
+  assert.match(plistText, /<string>--scale<\/string>\s*<string>1\.5<\/string>/);
+  macHud.macAutostartDisable("rail");
 });

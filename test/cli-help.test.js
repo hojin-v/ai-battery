@@ -205,7 +205,7 @@ test("HUD help describes the platform's supported options", () => {
   assert.match(linux, /--provider/);
   assert.match(linux, /--interval/);
   assert.match(linux, /--foreground/);
-  assert.doesNotMatch(linux, /--dock-console|light\|dark/);
+  assert.doesNotMatch(linux, /--dock-console/);
   assert.match(helpText("hud", { env, platform: "win32" }), /--dock-console/);
   assert.match(helpText("capture-claude", { env, platform: "win32" }), /--attach-hud/);
   assert.doesNotMatch(helpText("capture-claude", { env, platform: "linux" }), /--attach-hud/);
