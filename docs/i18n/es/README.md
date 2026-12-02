@@ -1,353 +1,183 @@
 # AI Battery
 
-0.1.29: El UUID de la extensión GNOME cambia a `ai-battery@hnode`. El inicio del HUD migra la instalación administrada con el UUID anterior.
+**Estado y uso restante de Codex · Claude · Gemini de un vistazo, en tu terminal y escritorio.**
 
-0.1.28: Se restaura la configuración automática de la fila de Codex con setup, también tras reset y las actualizaciones. Doctor distingue visibilidad, integración y sesión actual, y muestra acciones de recuperación específicas.
-
-0.1.27: Se corrigen las filas de uso duplicadas en Codex cuando un mensaje en coreano se desbordaba en la última fila del terminal. POSIX limita el ancho por celdas de pantalla sin rellenar con espacios. Los proveedores sin datos muestran etiquetas breves como `Claude --%`.
-
-0.1.26: `setup` conserva y actualiza los wrappers, PATH, estado de Codex e integración tmux existentes sin borrar rutas usadas por shells abiertos ni copias de recuperación. Se elimina el borde claro del menú HUD y el ejemplo principal pasa a `ai-battery setup tmux`.
-
-0.1.25: Nuevo HUD de panel en Ubuntu/Linux con el mismo diseño que macOS. La ayuda, los diagnósticos, los resultados y los errores usan mensajes concisos en coreano/inglés. Ejecutar sin argumentos muestra la ayuda; se ha eliminado `show`. Restaura las integraciones con `ai-battery reset`; las formas anteriores `reset settings` y `reset config` siguen disponibles.
-
-[한국어](../../../README.md) · [English](../en/) · [日本語](../ja/) · [中文](../zh/) · [Español](../es/)
-
-Medidor de batería de uso para Codex y Claude
-
-Una herramienta de estado para terminal que muestra el uso restante de Codex y Claude Code como si fuera una batería.
+Muestra el modelo, nivel de razonamiento, directorio de trabajo, rama y contexto restante en el mismo orden, junto con una fila de batería que indica el saldo de 5h, la hora de reinicio y el saldo de 7d.
 
 ![npm](https://img.shields.io/npm/v/ai-battery)
 ![Node](https://img.shields.io/badge/node-%3E%3D18-339933)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-[Instalación](#install) · [Funciones](#features) · [Inicio rápido](#quick-start) · [Claude StatusLine](#claude-statusline) · [HUD de escritorio](#desktop-hud) · [Precauciones](#caution)
+[Instalación e inicio](#install) · [Vista en terminal](#terminal) · [Interfaz por SO](#os-ui) · [HUD](#hud) · [Ajustes de pantalla](#config) · [Restaurar ajustes](#reset)
 
-<a id="overview"></a>
-## Descripción general
-
-`ai-battery` es una pequeña herramienta de estado para comprobar continuamente el uso restante y las horas de reinicio mientras usas Codex y Claude Code.
-
-Para Codex, lee eventos `rate_limits` desde los registros de sesiones locales. Para Claude Code, almacena en caché el payload de rate-limit que entrega el hook `statusLine`. Si Claude registra un 429 rate-limit hit real, ese límite se refleja como 0% hasta su reset correspondiente. La visualización del uso se mantiene compacta en una sola línea: las herramientas en ejecución se muestran en blanco, las inactivas en gris, y solo la barra de batería cambia de color según el uso restante: verde, naranja o rojo.
-
-<img src="../../terminal-preview.svg" alt="AI Battery terminal preview showing green and red battery bars" width="940">
-
-El fallback de texto en Markdown omite la barra para evitar diferencias de altura en caracteres de bloque según el renderizador. En una terminal real, los colores ANSI y las barras de bloque se renderizan juntos.
-
-```text
-Codex 86% │ 5h 18:09 │ 7d 82%  ┃  Claude 4% │ 5h 18:10 │ 7d 71%
-```
-
-| Proveedor | Fuente | Muestra |
-| --- | --- | --- |
-| Codex | `~/.codex/sessions/**/*.jsonl` | Restante 5h, hora de reset 5h, restante 7d |
-| Claude Code | Claude `statusLine` payload cache + 429 hit logs | Restante 5h, hora de reset 5h, restante 7d |
-| Claude fallback | `~/.claude/projects/**/*.jsonl` | Uso de tokens del turno reciente |
-
-<a id="features"></a>
-## Funciones
-
-| Función | Descripción |
-| --- | --- |
-| Visualización común de uso | Muestra el uso de Codex y Claude Code con el mismo formato. |
-| Hora de reset | Muestra las etiquetas y valores de las ventanas `5h` y `7d`. |
-| Criterios de color | Resalta solo la batería: verde sobre 40%, naranja entre 21-40% y rojo en 20% o menos. |
-| Codex terminal row | Proporciona un PTY wrapper que fija una fila de uso dedicada debajo de Codex. |
-| Claude statusLine | Lee el estado de rate limit de Claude desde el hook statusLine integrado de Claude Code y los registros reales de 429 hit. |
-| HUD / menu bar | HUD flotante en Windows/WSL y vistas de panel con el mismo diseño en macOS y Ubuntu/Linux. |
-| Ejecución con npm | Puede ejecutarse con `npm install -g` o `npx`. |
-
-<a id="platform-support"></a>
-## Compatibilidad de plataformas
-
-| Modo | Windows nativo | WSL | Linux | macOS | Nota |
-| --- | --- | --- | --- | --- | --- |
-| `ai-battery` | Compatible | Compatible | Compatible | Compatible | Requiere Node.js 18 o posterior. |
-| `ai-battery --watch` | Compatible | Compatible | Compatible | Compatible | Se actualiza periódicamente dentro de la terminal. |
-| Claude statusLine | Compatible | Compatible | Compatible | Compatible | Guarda un comando `node <script>` en Claude Code `statusLine`. |
-| Codex terminal row | Compatible | Compatible | Compatible | Compatible | Windows: fullscreen PTY composition; WSL/Linux/macOS: POSIX PTY and Python 3. |
-| `ai-battery setup codex` | Compatible | Compatible | Compatible | Compatible | Conserva y actualiza los wrappers existentes de AI Battery. Los wrappers nuevos y los cambios de ajustes requieren opciones explícitas. |
-| `ai-battery hud` | Compatible | Compatible | Compatible | Compatible | Linux requiere un host StatusNotifier; verificado con Ubuntu GNOME AppIndicators. |
-
-La detección de procesos en ejecución usa `/proc` en Linux/WSL, `ps` en macOS y listados de procesos de PowerShell en Windows. La salida de texto usa blanco/gris; el HUD de macOS resalta solo los elementos en ejecución con barras de batería de color y muestra los elementos inactivos en gris tenue.
+[한국어](../../../README.md) · [English](../en/) · [日本語](../ja/) · [Español](../es/)
 
 <a id="install"></a>
-## Instalación
+## Instalación e inicio
+
+Requiere Node.js 18 o superior. En macOS, Linux y WSL también se necesita Python 3 para la integración de Codex en terminal.
 
 ```bash
 npm install -g ai-battery
-```
-
-También puedes ejecutarlo directamente sin instalarlo.
-
-```bash
-npx ai-battery
-```
-
-Los nombres anteriores, `claudex-battery`, `claudex-battery-run` y `claudex-battery-hud`, siguen disponibles como alias de compatibilidad.
-
-<a id="quick-start"></a>
-## Inicio rápido
-
-1. Instala el paquete.
-
-   ```bash
-   npm install -g ai-battery
-   ```
-
-2. Configura el statusLine de Claude y conserva las integraciones existentes de Codex y tmux.
-
-   ```bash
-   ai-battery setup
-   ```
-
-3. Después, sigue usando los comandos originales como siempre.
-
-   ```bash
-   claude
-   codex
-   ```
-
-4. Consulta el uso de Codex con `ai-battery --watch 2` o el HUD en plataformas compatibles.
-
-   ```bash
-   ai-battery hud
-   ```
-
-<a id="cli"></a>
-## CLI
-
-Ejecutar `ai-battery` sin argumentos muestra la ayuda. Consulta el uso continuamente con la línea de estado integrada, el HUD o `--watch`.
-
-```bash
 ai-battery setup
-ai-battery hud
-ai-battery on codex
-ai-battery off codex
-ai-battery reset
-ai-battery doctor
-ai-battery --watch 10
-ai-battery --help
-ai-battery --version
 ```
 
-| Opción | Descripción |
+Luego ejecuta tus comandos habituales en una terminal nueva. Para aplicarlo en la terminal actual, ejecuta el comando `source` que muestra `setup`.
+
+```bash
+codex
+claude
+agy
+```
+
+`ai-battery setup` configura las tres herramientas: la primera fila y la fila de batería de Codex, junto con los hooks de statusline de Claude y Gemini. Para configurar solo una herramienta, usa los comandos de la tabla. Para mostrar también el uso en el escritorio, ejecuta `ai-battery hud`.
+
+| Nombre mostrado | Comando | Configuración individual |
+| --- | --- | --- |
+| Codex | `codex` | `ai-battery setup codex` |
+| Claude | `claude` | `ai-battery setup claude` |
+| Gemini | `agy` | `ai-battery setup gemini` |
+
+`gemini` es el nombre de destino principal; `antigravity` y `agy` también se aceptan como alias.
+
+<a id="terminal"></a>
+## Vista en terminal
+
+La primera fila de cada herramienta sigue el orden **modelo · razonamiento → directorio actual → rama → cambios confirmados → contexto restante**. Debajo, la fila de uso muestra las tres herramientas juntas.
+
+<img src="../../terminal-preview.svg" alt="Ejemplo de fila común de modelo, razonamiento, directorio, rama, cambios y contexto con la fila de batería para Codex, Claude y Gemini" width="1100">
+
+| Indicador | Significado |
 | --- | --- |
-| `--provider all\|codex\|claude` | Elige qué provider mostrar. |
-| `--watch [seconds]` | Se actualiza periódicamente en la misma línea. |
-| `--json` | Produce JSON útil para HUDs u otras herramientas. |
-| `--bar-width N` | Ajusta el ancho de la barra de batería en la terminal. |
-| `--show-paths` | Muestra rutas de archivos de log y timestamps de observación de datos. |
-| `-v`, `--version` | Imprime la versión instalada de `ai-battery`. |
+| `high` | Nivel de razonamiento |
+| `main · +12 -3` | Rama actual y cambios confirmados respecto a la rama base |
+| `83% context left` | Contexto restante de la conversación actual |
+| Batería · `71%` | Saldo restante del límite de 5h |
+| `5h 18:34` | Hora de reinicio del límite de 5h |
+| `7d 82%` | Saldo restante del límite semanal |
 
-`doctor` comprueba el estado de instalación y la versión latest de npm. Si la red está bloqueada, solo se omite la comprobación de versión y el resto del diagnóstico se sigue mostrando.
+Solo se muestran los valores que proporciona cada herramienta. La batería cambia entre verde, naranja y rojo según el uso restante; la herramienta activa se resalta y las demás aparecen en gris. Cuando Gemini no tiene cuota de 5h, se muestra el saldo semanal.
 
-<a id="uninstall"></a>
-## Reset Settings
+Al estrechar la ventana, la barra se reduce en este orden: **10 celdas · detalle completo → 5 celdas · detalle completo → 5 celdas · reinicio de 5h → 10 celdas · solo porcentaje → 5 celdas · solo porcentaje → 4 celdas · solo porcentaje**. Cada celda equivale a 10%, 20% o 25%, manteniendo siempre el porcentaje numérico visible.
 
-`ai-battery reset` restaura los ajustes modificados por AI Battery y limpia sus cachés, runtimes privados y archivos generados verificados. Conserva otros ajustes de Codex/Claude y los paquetes npm. No restablece todos los ajustes de Codex/Claude. Los comandos anteriores `reset settings` y `reset config` siguen disponibles.
+Codex usa su statusline integrado para la primera fila, mientras que Claude y Gemini usan hooks. Ejecutar `setup` configura la primera fila común automáticamente y guarda una copia de seguridad para que `reset` pueda restaurarla. Claude en Windows también muestra ambas filas dentro de la terminal por defecto.
 
-```bash
-ai-battery reset
-```
+Gemini (`agy`) dibuja tanto la primera fila como la fila de uso en su propio statusline, tanto en el modo en línea predeterminado como en el modo de pantalla completa de `/config`. `setup gemini` conserva el modo de renderizado y no añade un HUD acoplado a la terminal. [Modo de renderizado de agy](https://antigravity.google/docs/settings?tab=cli)
 
-Para una sola integración usa `ai-battery reset codex` / `claude` / `hud` / `tmux`. Conserva archivos modificados o de propiedad desconocida y registros de recuperación pendientes.
+### Posición de la barra · Barra compartida en pantalla dividida
 
-Elimina el paquete con npm después de restaurar los ajustes correctamente. Las instalaciones locales usan `npm uninstall ai-battery`. `uninstall` y `teardown` son alias de compatibilidad para restaurar ajustes y nunca ejecutan npm. Ejecuta cada instalación de Windows y WSL por separado. Limpia la caché de Bash con `hash -r` o la de zsh con `rehash`.
+La barra de estado de la terminal admite los cuatro bordes: **`bottom` · `top`** (una fila horizontal) y **`left` · `right`** (barra vertical), además de **`off`** (ocultar la barra de batería en terminal).
 
-```bash
-ai-battery reset && npm uninstall -g ai-battery
-```
+<img src="../../terminal-vertical-preview.svg" alt="Vista previa de barra TUI vertical (left/right) y barra compartida en ventana dividida de Windows Terminal" width="1100">
 
-<a id="setup"></a>
-## Configuración
-
-`setup` configura el statusLine de Claude y conserva y actualiza los wrappers, PATH, ajustes e integración tmux existentes. También configura automáticamente el wrapper de Codex en instalaciones nuevas y después de reset, conservando el ejecutable, los ajustes y el historial originales; usa `reset` para retirar integraciones.
+En Windows Terminal, tras ejecutar `ai-battery setup` en Windows o WSL, **si hay al menos una IA (`codex`, `claude`, `agy`) en ejecución en una pestaña dividida, se muestra automáticamente una barra unificada a lo largo de todo el borde de la ventana**. Funciona aunque el otro panel sea un shell normal o combine Windows y WSL; cuando todas las sesiones de IA terminan o vuelves a un solo panel, la barra compartida se cierra automáticamente y restaura el foco del teclado y la vista individual.
 
 ```bash
-ai-battery setup
-ai-battery setup codex
+ai-battery config --position right  # Posición: off / bottom / top / left / right
+ai-battery split                    # Ver estado de la barra compartida
+ai-battery split top                # Cambiar solo la posición de la barra compartida
+ai-battery split manual             # Desactivar adjunto automático (modo manual)
+ai-battery split off                # Desactivar barra compartida (cada panel por separado)
 ```
 
-`setup` y `setup codex` instalan el wrapper en PATH de forma predeterminada. `--no-wrap-codex` omite la configuración sin eliminar integraciones existentes. Cambiar `[tui].status_line` de Codex requiere además `--configure-codex-statusline`. Los modos composite/HUD de Windows se aplican al ejecutar el runner directamente o elegir el wrapper.
+Los cambios de posición se aplican a las nuevas sesiones de IA (una barra compartida activa se reabre automáticamente en el nuevo borde). La fila compartida de tmux en Linux, macOS y WSL admite posiciones superior e inferior.
 
-En tmux, reservar una fila inferior en cada pane duplicaría la misma batería global tantas veces como panes haya. En su lugar, puedes mostrarla una sola vez por sesión en la status bar de tmux.
+<a id="os-ui"></a>
+## Interfaz por SO
+
+| Entorno | En terminal | HUD de escritorio |
+| --- | --- | --- |
+| Windows | Barra en 4 bordes (horizontal y riel vertical) · barra compartida de Windows Terminal | **icon HUD** transparente (predeterminado) · **rail** vertical · **stack** detallado · **tray** en barra de tareas |
+| WSL | Barra en 4 bordes (horizontal y riel vertical) · barra compartida de Windows Terminal · fila compartida tmux | Mismo HUD icon / rail / stack en el escritorio de Windows |
+| Linux | Barra en 4 bordes · fila compartida tmux | Panel superior GNOME con menú detallado (StatusNotifier en otros escritorios) · **rail** flotante |
+| macOS | Barra en 4 bordes · fila compartida tmux | Barra de menú superior con icono, batería corta y porcentaje, con menú detallado al hacer clic · **rail** flotante |
+
+<a id="hud"></a>
+## HUD
+
+```bash
+ai-battery hud
+```
+
+<img src="../../hud-preview.svg" alt="Panel de macOS y Linux con menú detallado, y modos icon, stack y rail en Windows y WSL" width="1100">
+
+macOS y Linux muestran los logotipos y el uso restante de Codex, Claude y Gemini en el panel del sistema con un menú detallado al hacer clic, además del modo vertical flotante **rail** (`ai-battery hud rail`). Windows y WSL admiten el **icon HUD** predeterminado (icono, batería y porcentaje), **rail** vertical, **stack** detallado y **tray** en la barra de tareas, recordando la posición arrastrada y la escala.
+
+Las ilustraciones son orientativas; las fuentes y el diseño pueden variar según la terminal y el entorno de escritorio.
+
+| Tarea | Comando |
+| --- | --- |
+| Iniciar · estado · detener HUD | `ai-battery hud` · `ai-battery hud status` · `ai-battery hud stop` |
+| Modos de diseño del HUD | `ai-battery hud icon` · `ai-battery hud rail` · `ai-battery hud stack` |
+| Modo tray en Windows | `ai-battery hud -Mode tray` |
+| Inicio automático al iniciar sesión | `ai-battery hud autostart on` · `ai-battery hud autostart off` |
+| Texto claro/oscuro y escala | `ai-battery hud light` · `ai-battery hud dark` · `--scale 1.25` |
+
+En Linux, si faltan componentes del panel, instálalos con `sudo apt install gjs gir1.2-dbusmenu-glib-0.4`. Después de instalar la extensión de GNOME por primera vez, puede ser necesario cerrar sesión y volver a iniciar.
+
+<a id="config"></a>
+## Ajustes de pantalla
+
+Aplica **el mismo orden y visibilidad de herramientas** a TUI, tmux y HUD. El orden predeterminado es Codex → Claude → Gemini.
+
+```bash
+ai-battery config
+```
+
+Abre el editor de configuración en línea dentro de la terminal. Controles: **↑↓ seleccionar · ←→ reordenar · Space mostrar/ocultar · Tab cambiar a posición de barra · Enter guardar · Esc cancelar**. Solo se muestran las herramientas marcadas y la vista previa se actualiza al instante. Al pulsar Enter se guarda para TUI y HUD.
+
+Para usar una fila compartida en paneles divididos en Linux, macOS o WSL, configura tmux. Cada panel conserva su primera fila (modelo, nivel de razonamiento, etc.). En divisiones nativas de Windows Terminal, la barra compartida aparece automáticamente cuando hay al menos una IA en ejecución.
+
+tmux conserva tu barra de estado actual y **solo añade una segunda fila de batería mientras haya una IA ejecutándose en esa sesión**. Cuando todas las IA terminan, la fila adicional se pliega automáticamente. Las sesiones de IA en otras sesiones de tmux o terminales no la activan.
 
 ```bash
 ai-battery setup tmux
+ai-battery setup claude gemini
+tmux
 ```
 
-Esto agrega un bloque administrado a `~/.tmux.conf`, muestra la batería en `status-right` con actualización cada 10 segundos, y hace que `codex` dentro de tmux use todo el pane en lugar de añadir una fila de batería por pane. Claude statusLine también colapsa la fila de batería en el mismo entorno y muestra solo la fila de encabezado (modelo, directorio, rama), porque la batería ya está en la barra de tmux. Para aplicarlo, ejecuta `tmux source-file ~/.tmux.conf` y abre un nuevo pane. Este bloque sobrescribe la configuración existente de `status-right`, por lo que es opt-in y no se incluye en `setup all`. Se elimina con `ai-battery reset tmux`; si quieres mantener filas por pane dentro de tmux, configura `AI_BATTERY_TMUX=row`. Claude statusLine forma parte de la UI interna de Claude Code, así que se muestra independientemente de tmux.
-
-Si la fila inferior de Codex no aparece, ejecuta el diagnóstico.
+También puedes ocultar la barra de batería en la terminal y usar únicamente el HUD de escritorio. Selecciona `Off` en la pestaña de posición de `ai-battery config` o ejecuta:
 
 ```bash
-ai-battery doctor
-```
-
-El provider mostrado se cambia con comandos cortos on/off.
-
-```bash
-ai-battery off codex
-ai-battery on codex
-ai-battery off claude
-ai-battery on claude
-ai-battery off all
-ai-battery on all
-```
-
-Esta configuración se aplica conjuntamente a la CLI, Claude statusLine, Codex wrapper y HUD.
-
-<a id="codex-terminal-row"></a>
-## Fila de terminal de Codex
-
-Después de setup, ejecuta `codex` en un terminal nuevo para mostrar el uso. Doctor separa Visibility (preferencia), TUI (integración) y Session (conexión actual). Para añadir una fila a una sola sesión:
-
-```bash
-ai-battery-run --provider all -- codex       # WSL/Linux/macOS
-ai-battery-run-win --provider all -- codex   # Windows cmd/PowerShell
-```
-
-<a id="claude-statusline"></a>
-## Claude StatusLine
-
-Claude Code proporciona el uso de rate-limit y las horas de reset mediante el hook integrado `statusLine`. AI Battery combina eso con registros reales de 429 rate-limit hit en los JSONL de Claude. Después de la instalación, Claude renderiza dos líneas.
-
-<img src="../../claude-statusline-preview.svg" alt="Claude statusLine preview showing colored AI Battery bars" width="940">
-
-```text
-Opus high · ~/Projects · main                               83% context left
-Codex 71% │ 5h 00:47 │ 7d 90%  Claude 76% │ 5h 00:47 │ 7d 59%
-```
-
-La primera línea muestra el modelo, nivel de razonamiento, workspace root y git branch, con el contexto restante de Claude fijado al borde derecho. La segunda línea muestra el uso de Codex y Claude con el mismo formato.
-
-Configuración:
-
-```bash
-ai-battery setup claude
-```
-
-Eliminar:
-
-```bash
-ai-battery reset claude
-```
-
-Claude debe entregar al menos una vez un payload de statusLine para que se cree la caché de uso de Claude. Hasta entonces se muestra el fallback basado en registros locales de Claude.
-
-<a id="desktop-hud"></a>
-## HUD de escritorio
-
-Dibujar de forma segura una status line sobre una terminal normal desde un proceso externo no es estable. Por eso AI Battery proporciona un overlay flotante en Windows y un elemento de barra de menús superior en macOS. En Windows nativo se ejecuta directamente con PowerShell/WinForms sin WSL; desde WSL, inicia el mismo HUD mediante `powershell.exe`. En macOS muestra logos de Codex y Claude, medidores compactos y porcentajes como una pequeña imagen SVG con fondo transparente. Al hacer clic se puede ver el estado detallado.
-
-```bash
+ai-battery config --position off
 ai-battery hud
 ```
 
-El HUD se ejecuta en segundo plano y devuelve inmediatamente el control a la terminal. El HUD de Windows puede moverse arrastrándolo y reutiliza la posición guardada en el siguiente inicio. El elemento de barra de menús de macOS aparece en el área derecha de la barra de menús del sistema.
-
-```text
-Codex  [battery:88] │ 5h 00:47 │ 7d 93%
-Claude [battery:76] │ 5h 00:47 │ 7d 59%
-```
-
-| Comando | Rol |
+| Tarea | Comando |
 | --- | --- |
-| `ai-battery hud` / `ai-battery hud start` | Inicia el HUD de Windows o la vista de panel de macOS/Linux. |
-| `ai-battery hud stop` | Detiene el HUD/menu bar item en ejecución. (`--stop` es equivalente.) |
-| `ai-battery hud status` | Muestra si el HUD/menu bar item está en ejecución y si autostart está registrado. |
-| `ai-battery hud autostart on` | Registra el inicio automático al iniciar sesión en el escritorio. |
-| `ai-battery hud autostart off` | Elimina el registro de inicio automático. |
-| `ai-battery hud autostart status` | Muestra solo el estado de registro de autostart. |
-| `ai-battery hud -Foreground` | Ejecuta adjunto a la terminal para depuración. |
-| `ai-battery hud -Once` | Imprime una sola vez en la consola. |
-| `ai-battery hud -Interval 2` | Cambia el intervalo de actualización. |
-| `ai-battery hud -Mode tray` | Ejecuta en modo Windows tray icon. En macOS, el elemento de barra de menús es el predeterminado. |
-| `ai-battery hud light` / `ai-battery hud dark` | Cambia el HUD flotante de Windows a texto negro para una barra de tareas clara o texto blanco para una barra de tareas oscura. |
-| `ai-battery hud black` / `ai-battery hud white` | Cambia directamente el color del texto a negro o blanco. |
-| `ai-battery hud --backdrop` / `ai-battery hud --no-backdrop` | Activa o desactiva el fondo oscuro detrás del texto del HUD flotante de Windows. |
+| Supervisar uso continuamente en terminal | `ai-battery --watch 2` |
+| Supervisar solo una herramienta | `ai-battery --watch --provider gemini` |
+| Salida JSON | `ai-battery --json` |
+| Diagnosticar instalación e integraciones | `ai-battery doctor` |
+| Ayuda y opciones detalladas | `ai-battery -h` · `ai-battery setup --help` · `ai-battery hud --help` |
 
-El HUD flotante de Windows usa por defecto texto claro sobre fondo transparente. En una barra de tareas clara usa `ai-battery hud light`; en una oscura usa `ai-battery hud dark`. Para elegir el color de texto directamente, usa `ai-battery hud black` o `ai-battery hud white`. Para guardar el mismo modo en el inicio automático, añade el modo como en `ai-battery hud autostart on light`.
+Los mensajes admiten coreano e inglés según el idioma del sistema. Puedes elegirlo manualmente con `LANGUAGE=ko ai-battery -h` o `LANGUAGE=en ai-battery -h`.
 
-El autostart de Windows se registra por usuario en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. En Windows nativo se ejecuta directamente sin WSL; si se registra desde WSL, se coloca una copia del script HUD en `%LOCALAPPDATA%\ai-battery`. El autostart de macOS se registra como `~/Library/LaunchAgents/com.ai-battery.hud.plist`. Después de actualizar ai-battery, ejecuta de nuevo `ai-battery hud autostart on` para refrescar la ruta registrada.
-
-### Ubuntu / Linux
-
-En GNOME 45–50, el menú también muestra el mismo SVG de detalle de macOS a tamaño completo. El primer inicio registra una extensión de visualización; cierra y vuelve a iniciar sesión una vez para activarla. Hasta entonces se conserva el menú estándar. `ai-battery reset hud` también elimina su extensión de visualización.
-
-`ai-battery hud` muestra los mismos logos SVG, barras y porcentajes de macOS en el panel superior. Al hacer clic aparecen la hora de reset 5h, el uso restante 7d y las acciones de actualizar y salir. Se reconecta al desbloquear la pantalla. Requiere GJS, libdbusmenu y un host StatusNotifier, como Ubuntu AppIndicators.
+## Actualización
 
 ```bash
-sudo apt install gjs gir1.2-dbusmenu-glib-0.4
-ai-battery hud
+npm install -g ai-battery@latest
+ai-battery setup
 ```
 
-Linux admite `hud start/stop/status` y `hud autostart on/off/status`. El inicio automático usa `~/.config/autostart/ai-battery-hud.desktop` y respeta `XDG_CONFIG_HOME`. `ai-battery reset hud` detiene el HUD y elimina su registro de inicio automático.
+Se aplica en las nuevas sesiones. Reinicia también cualquier HUD en ejecución. Si usas inicio automático, ejecuta `ai-battery hud autostart on` para actualizar la ruta registrada.
 
-<a id="shell-prompt"></a>
-## Prompt de shell
-
-También puedes añadirlo al prompt de shell.
+<a id="reset"></a>
+## Restaurar ajustes
 
 ```bash
-export PS1='$(ai-battery --provider codex) '"$PS1"
+ai-battery reset
 ```
 
-El método de prompt se actualiza cada vez que se ejecuta un comando. Usa `ai-battery setup` o `ai-battery hud` si necesitas una visualización persistente.
+Restaura las integraciones añadidas por AI Battery y limpia su caché dedicado. Para restaurar solo partes concretas, indica objetivos como `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux` o `reset split`. Se conservan los ajustes editados por el usuario y los archivos no relacionados.
 
-<a id="how-it-works"></a>
-## Cómo funciona
-
-```mermaid
-flowchart LR
-    C[Codex session logs] --> R[ai-battery reader]
-    S[Claude statusLine payload] --> K[Claude cache]
-    K --> R
-    L[Claude local logs] --> F[Fallback token view]
-    F --> R
-    R --> T[Terminal output]
-    R --> P[PTY reserved row]
-    R --> H[Desktop HUD / menu bar]
-```
-
-Codex busca eventos `rate_limits` en los registros de sesiones recientes. Claude Code proporciona uso y horas de reset mediante el payload statusLine, y los registros reales de 429 rate-limit hit se reflejan como 0% hasta el reset. En modo fallback, solo se puede consultar el uso reciente de tokens.
-
-<a id="tech-stack"></a>
-## Stack técnico
-
-| Capa | Tecnología | Rol |
-| --- | --- | --- |
-| CLI | Node.js | Parseo de logs, Claude cache, salida ANSI/statusLine |
-| PTY row | Python 3 | Reserved terminal row para ejecutar Codex |
-| HUD launcher | Node.js / Bash compatibility wrapper | Lanza el HUD PowerShell de Windows nativo/WSL y la barra de menús de macOS |
-| HUD UI | PowerShell WinForms / AppleScriptObjC | Overlay flotante de Windows, tray icon, elemento de barra de menús de macOS |
-| Data | JSONL logs, statusLine JSON | Fuentes de uso de Codex/Claude |
-
-<a id="source-environment"></a>
-## Entorno de origen
-
-Node.js 18+ supports the CLI. Windows defaults to `composite`: PATH-selected Codex runs in bundled ConPTY, and `@xterm/headless` composes its fullscreen display above one battery row. If Windows VT raw input is unavailable, a private SHA256-verified Node 24.21.0 is installed without changing system Node or PATH. Runtime/dependency failure falls back to the native HUD. `auto` selects composite; `fullscreen`/`hud` explicitly select the HUD. `plain` disables the display. Legacy rowpty modes remain opt-in. WSL/Linux/macOS use Python 3 and POSIX PTY.
-
-Los datos se leen del directorio `sessions` del `CODEX_HOME` que usa realmente Codex (`~/.codex` por defecto). AI Battery nunca configura ni cambia `HOME`, `USERPROFILE` o `CODEX_HOME`. Cambiar `CODEX_HOME` también cambia el almacén `/resume` de Codex, por lo que no debe usarse para combinar rutas de Windows y WSL. No se admiten varios homes separados por comas.
+Para desinstalar el paquete, ejecútalo después de completar la restauración:
 
 ```bash
-CODEX_HOME=/path/to/codex-home ai-battery --watch --provider codex
+npm uninstall -g ai-battery
 ```
 
-Al usar Windows nativo y WSL juntos, cada entorno conserva sus propias sesiones y su historial `/resume`. Solo se comparte el uso global 5h/7d de la cuenta mediante el archivo `codex-account-usage.json` de AI Battery; no se comparten rutas de sesión, workspaces ni modos de aprobación/sandbox.
+Todas las vistas TUI y HUD leen los mismos datos más recientes recibidos, y Windows y WSL comparten los datos de uso automáticamente. El HUD se actualiza cada 2 segundos por defecto. Codex usa la marca de tiempo de los eventos de uso en sus registros, mientras que Claude y Gemini usan los payloads de sus hooks. Antes de la primera recepción o tras un reinicio sin datos nuevos se muestra `--%`. Las actualizaciones pueden ir por detrás de las páginas oficiales hasta que la herramienta envíe datos nuevos.
 
-La visualización de uso de Claude está disponible después de instalar el hook statusLine de Claude Code.
-
-<a id="caution"></a>
-## Precauciones
-
-- Esta herramienta lee registros locales y payloads de Claude statusLine. No reemplaza la pantalla oficial de facturación o límites del servicio.
-- Si los eventos de Codex rate limit aún no se han generado o están desactualizados, la visualización puede diferir del estado más reciente.
-- Claude statusLine solo proporciona uso y hora de reset, por lo que el estado real de hit se combina con los registros 429 rate-limit dejados por Claude.
-- El HUD se basa en PowerShell/WinForms en Windows y en un elemento de barra de menús en macOS. En WSL usa `powershell.exe` y `wsl.exe` juntos.
-- `ai-battery-run` es un PTY wrapper. Algunas TUI de pantalla completa pueden mover brevemente la status row debido a escape sequences que limpian la pantalla.
-
-## Barra compartida en Windows Terminal
-
-Tras `ai-battery setup`, dos o más paneles de IA en la misma pestaña de Windows Terminal comparten automáticamente una barra inferior. Cada panel conserva su primera línea. Al cerrar una división o salir de una IA, vuelve el uso individual; las sesiones inactivas pero abiertas se conservan. También se puede añadir manualmente con Ctrl+Shift+P → **AI Battery: Attach shared status bar**. Para WSL se utiliza tmux.
+[Referencia detallada](../../REFERENCE.md) · [Lanzamiento y verificación](../../RELEASING.md) · [Informar problemas](https://github.com/hojin-v/ai-battery/issues)

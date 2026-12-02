@@ -2,7 +2,7 @@
 
 **Codex · Claude · Gemini의 상태와 남은 사용량을 터미널과 데스크톱에서 한눈에.**
 
-모델·추론 수준·작업 디렉터리·브랜치·context 잔량을 같은 순서로 표시하고, 배터리 행에서 5h 잔량과 리셋 시각, 7d 잔량을 함께 확인합니다. `agy` CLI는 화면에서 **Gemini**로 표시합니다.
+모델·추론 수준·작업 디렉터리·브랜치·context 잔량을 같은 순서로 표시하고, 배터리 행에서 5h 잔량과 리셋 시각, 7d 잔량을 함께 확인합니다.
 
 ![npm](https://img.shields.io/npm/v/ai-battery)
 ![Node](https://img.shields.io/badge/node-%3E%3D18-339933)
@@ -11,7 +11,7 @@
 
 [설치·시작](#설치시작) · [터미널 표시](#터미널-표시) · [운영체제별 UI](#운영체제별-ui) · [HUD](#hud) · [표시 설정](#표시-설정) · [설정 복원](#설정-복원)
 
-[한국어](README.md) · [English](docs/i18n/en/) · [日本語](docs/i18n/ja/) · [中文](docs/i18n/zh/) · [Español](docs/i18n/es/)
+[한국어](README.md) · [English](docs/i18n/en/) · [日本語](docs/i18n/ja/) · [Español](docs/i18n/es/)
 
 ## 설치·시작
 
@@ -164,7 +164,7 @@ ai-battery setup
 ai-battery reset
 ```
 
-AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset wt`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
+AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset split`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
 
 패키지까지 삭제하려면 복원이 완료된 뒤 실행하세요.
 
