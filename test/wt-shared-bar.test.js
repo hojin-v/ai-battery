@@ -412,21 +412,59 @@ test("auto-attach triggers once when 2+ distinct AI panes share a tab and respec
 
 
 
-test("AI exit keeps the root-split bar open while 2+ work panes remain split and closes once the split ends", () => {
-  // While 2+ work panes remain open (paneCount >= 3), closing the root-split bar
-  // triggers Windows Terminal's Pane::_CloseChild bug (#20988) and drops focus.
+test("AI exit keeps the root-split bar open while >=1 AI remains split and closes when all AIs exit or split ends", () => {
+  // While >= 1 AI session remains in a split tab (paneCount >= 3), keep the unified bar open.
   const stayedSplit = evaluateSplitLifecycle({ myTab: "a", selectedTab: "a", paneCount: 3,
-    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
+    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true, hadAnyAiSession: true });
   assert.equal(stayedSplit.shouldExit, false);
   const otherTab = evaluateSplitLifecycle({ myTab: "a", selectedTab: "b", paneCount: 8,
-    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
+    hadMultipleWorkPanes: true, activeAiSessions: 0, hadMultipleAiSessions: true, hadAnyAiSession: true });
   assert.equal(otherTab.shouldExit, false);
+  // When ALL AI sessions exit (aiCount === 0), close the unified bar even if split shells remain open.
+  const allAiExited = evaluateSplitLifecycle({ myTab: "a", selectedTab: "a", paneCount: 3,
+    hadMultipleWorkPanes: true, activeAiSessions: 0, hadMultipleAiSessions: true, hadAnyAiSession: true });
+  assert.equal(allAiExited.shouldExit, true);
+  assert.equal(allAiExited.reason, "ai-sessions-ended");
+  // When the split ends (paneCount drops to 2: 1 work pane + 1 bar), close the bar so single pane restores its bar.
   const splitClosed = evaluateSplitLifecycle({ myTab: "a", selectedTab: "a", paneCount: 2,
-    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true });
+    hadMultipleWorkPanes: true, activeAiSessions: 1, hadMultipleAiSessions: true, hadAnyAiSession: true });
   assert.equal(splitClosed.shouldExit, true);
   assert.equal(splitClosed.reason, "split-ended");
   const unresolved = evaluateSplitLifecycle({ myTab: "a", selectedTab: "", paneCount: 1, hadMultipleWorkPanes: true });
   assert.equal(unresolved.shouldExit, false);
+});
+
+test("single AI in a split tab (paneCount >= 2) auto-attaches unified bar while single-pane tab does not", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-single-ai-split-"));
+  try {
+    const env = { LOCALAPPDATA: root, AI_BATTERY_SPLIT_BAR: "auto" };
+    const triggers = [];
+    const common = {
+      env,
+      platform: "win32",
+      resolveTrigger: () => ({ key: "f24", vk: 0x87 }),
+      triggerAttach: (...args) => { triggers.push(args); return true; },
+      isAlive: () => true
+    };
+    // 1. Single pane (paneCount: 1) + 1 AI -> stays single-pane, no trigger.
+    const single = paneUsageDecision("antigravity", {
+      ...common,
+      resolveContext: () => ({ window: 777, tab: "t-split", console: 101, ownerPid: 5001, persistentOwner: true, foreground: true, paneCount: 1 })
+    });
+    assert.equal(single.showUsage, true);
+    assert.equal(triggers.length, 0);
+
+    // 2. Tab becomes split (paneCount: 2, second pane is plain shell) + 1 AI -> auto-attaches unified bar!
+    const splitWithShell = paneUsageDecision("antigravity", {
+      ...common,
+      resolveContext: () => ({ window: 777, tab: "t-split", console: 101, ownerPid: 5001, persistentOwner: true, foreground: true, paneCount: 2 })
+    });
+    assert.equal(splitWithShell.showUsage, true);
+    assert.equal(triggers.length, 1);
+    assert.equal(triggers[0][0], 777);
+    assert.equal(triggers[0][1], "t-split");
+    assert.equal(triggers[0][2], 0x87);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test("automatic trigger preserves JSONC, skips busy keys and removes only its own binding after user edits", () => {

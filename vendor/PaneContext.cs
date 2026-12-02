@@ -150,9 +150,9 @@ internal static class PaneContext
         }
     }
 
-    private static bool TryFocusedPaneBounds(IntPtr window, out int paneLeft, out int paneTop, out int paneRight, out int paneBottom)
+    private static bool TryFocusedPaneBounds(IntPtr window, out int paneLeft, out int paneTop, out int paneRight, out int paneBottom, out int paneCount)
     {
-        paneLeft = 0; paneTop = 0; paneRight = 0; paneBottom = 0;
+        paneLeft = 0; paneTop = 0; paneRight = 0; paneBottom = 0; paneCount = 0;
         try
         {
             var root = AutomationElement.FromHandle(window);
@@ -161,6 +161,7 @@ internal static class PaneContext
             var panes = root.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
             if (panes == null || panes.Count == 0) return false;
+            paneCount = panes.Count;
 
             AutomationElement target = null;
             if (panes.Count == 1)
@@ -635,7 +636,17 @@ internal static class PaneContext
                     var target = new IntPtr(hwnd);
                     var tab = SelectedTab(target);
                     var paneCount = ActiveTabPaneCount(target);
-                    result = "{\"window\":" + hwnd + ",\"tab\":\"" + tab + "\",\"paneCount\":" + paneCount + "}";
+                    Rect clientRect;
+                    bool hasClientRect = GetClientRect(target, out clientRect);
+                    int clientWidth = hasClientRect ? Math.Max(0, clientRect.Right - clientRect.Left) : 0;
+                    uint dpi = 96;
+                    try { uint d = GetDpiForWindow(target); if (d >= 72) dpi = d; } catch { }
+                    result = "{\"window\":" + hwnd +
+                        ",\"tab\":\"" + tab +
+                        "\",\"paneCount\":" + paneCount +
+                        ",\"foreground\":" + (GetForegroundWindow() == target ? "true" : "false") +
+                        ",\"clientWidth\":" + clientWidth +
+                        ",\"dpi\":" + dpi + "}";
                 }
             }
             else if (args.Length >= 2 && args[0] == "--pids-alive")
@@ -665,9 +676,9 @@ internal static class PaneContext
                     }
                     catch { started = ""; }
                     var tab = includeTab ? SelectedTab(window) : "";
-                    var paneCount = includePaneCount ? ActiveTabPaneCount(window) : 0;
-                    int paneLeft = 0, paneTop = 0, paneRight = 0, paneBottom = 0;
-                    bool paneRectKnown = includeTab && TryFocusedPaneBounds(window, out paneLeft, out paneTop, out paneRight, out paneBottom);
+                    int paneLeft = 0, paneTop = 0, paneRight = 0, paneBottom = 0, measuredPaneCount = 0;
+                    bool paneRectKnown = includeTab && TryFocusedPaneBounds(window, out paneLeft, out paneTop, out paneRight, out paneBottom, out measuredPaneCount);
+                    var paneCount = measuredPaneCount > 0 ? measuredPaneCount : (includePaneCount ? ActiveTabPaneCount(window) : 0);
                     var columns = ConsoleViewportColumns();
                     Rect clientRect;
                     bool hasClientRect = GetClientRect(window, out clientRect);

@@ -4,8 +4,8 @@ The prepared version is **0.2.1**, following the published 0.2.0. Preparing or p
 
 ## Fixes in 0.2.1
 
-- Support all four status bar positions (`bottom`, `top`, `left`, `right`) across single-pane and split-screen layouts on Windows PowerShell and WSL without external HUD overlays. Use Windows Terminal native root-split shared bars (`AiBattery.AttachBar`) along the full window edge, with DPI-aware vertical sizing, axis-aligned vertical rails (`5h`/`7d`), tab-profile theme matching, immediate pre-UIA startup painting, and synchronized pending-attach folding.
-- Preserve split ratios across AI exits and relaunches, restore keyboard focus to the active work pane via UIA when the shared bar closes, and fix semicolon SGR 58 escape codes that caused dim/blink rendering artifacts in Windows Terminal.
+- Support all four status bar positions (`bottom`, `top`, `left`, `right`) across single-pane and split-screen layouts on Windows PowerShell and WSL without external HUD overlays. Use Windows Terminal native root-split shared bars (`AiBattery.AttachBar`) along the full window edge whenever a split tab has at least one active AI session (`agy`, `codex`, or `claude`), with DPI-aware vertical sizing, axis-aligned vertical rails (`5h`/`7d`), tab-profile theme matching, immediate pre-UIA startup painting, and synchronized pending-attach folding.
+- Automatically close the shared bar when all AI sessions in the tab exit (even if split shell panes remain open) or when the split ends back to a single pane, restoring keyboard focus to the active work pane via UIA. Fix semicolon SGR 58 escape codes that caused dim/blink rendering artifacts in Windows Terminal.
 - Prevent rolling unused 100% quota buckets from overwriting unexpired draining Gemini or Claude 5h quotas across Windows and WSL.
 - Automatically attach the native Windows Terminal shared bar when at least two AI panes share a tab. Close it when the split or AI sessions end, preserve idle CLI sessions, and remember manual dismissal. Register one unused F24–F21 shortcut with foreground/tab/modifier guards; preserve JSONC comments and other settings, and restore only owned changes.
 
