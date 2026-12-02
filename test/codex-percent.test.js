@@ -457,7 +457,7 @@ test("menu bar image renderer writes an SVG with provider icons", (t) => {
     assert.match(svg, /data:image\/png;base64/);
   } else {
     assert.doesNotMatch(svg, /<image\b/);
-    assert.match(svg, /fill="#000000"/);
+    assert.match(svg, /fill="#FFFFFF"/);
   }
   assert.match(svg, /fill="#D97706"/);
   assert.match(svg, /stroke="#FFFFFF"/);
@@ -689,7 +689,7 @@ test("macOS menu images dim inactive providers without activity badges", (t) => 
     assert.doesNotMatch(menuBarSvg, /data-activity=/);
     assert.doesNotMatch(detailSvg, />Running<|>Idle</);
     assert.match(menuBarSvg, /fill="#30D158"/);
-    assert.match(menuBarSvg, /<text x="91" y="21"[^>]+fill="#A1A1AA">35%<\/text>/);
+    assert.match(menuBarSvg, /<text x="91" y="21(?:\.5)?"[^>]+fill="#A1A1AA">35%<\/text>/);
     assert.doesNotMatch(menuBarSvg, /#FF9F0A/);
     assert.match(detailSvg, /<text x="14" y="30"[^>]+fill="#F5F5F7">Codex<\/text>/);
     assert.match(detailSvg, /<text x="14" y="66"[^>]+fill="#A1A1AA">Claude<\/text>/);

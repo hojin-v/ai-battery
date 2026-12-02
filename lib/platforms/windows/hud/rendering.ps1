@@ -35,15 +35,40 @@ function Get-HudDpi {
   return 96
 }
 
+function Clamp-HudUserScale([double]$Value) {
+  if ([double]::IsNaN($Value) -or [double]::IsInfinity($Value) -or $Value -le 0) { return 1.0 }
+  return [math]::Round([math]::Max(0.5, [math]::Min(3.0, $Value)), 2)
+}
+
 function Update-HudDpiScale {
   $dpi = [math]::Max(96, (Get-HudDpi))
   $script:hudDpi = [int]$dpi
-  $script:hudScale = [double]$script:hudDpi / 96.0
+  $script:hudDpiScale = [double]$script:hudDpi / 96.0
+  $userScale = if ($DockWindowHandle -ne 0) {
+    1.0
+  } elseif ($null -ne $script:hudUserScale -and $script:hudUserScale -gt 0) {
+    Clamp-HudUserScale $script:hudUserScale
+  } else {
+    1.0
+  }
+  $script:hudScale = $script:hudDpiScale * $userScale
 }
 
 function Scale-HudValue([double]$Value) {
   if ($Value -eq 0) { return 0 }
   $scaled = [int][math]::Round($Value * $script:hudScale)
+  if ($Value -gt 0) { return [math]::Max(1, $scaled) }
+  return $scaled
+}
+
+function Scale-HudDpiValue([double]$Value) {
+  if ($Value -eq 0) { return 0 }
+  $baseScale = if ($null -ne $script:hudDpiScale -and $script:hudDpiScale -gt 0) {
+    [double]$script:hudDpiScale
+  } else {
+    [double]$script:hudScale
+  }
+  $scaled = [int][math]::Round($Value * $baseScale)
   if ($Value -gt 0) { return [math]::Max(1, $scaled) }
   return $scaled
 }
@@ -898,10 +923,17 @@ public static class AiBatterySvgIcons {
   return $true
 }
 
+function Resolve-HudCodexIconDark {
+  $mode = ([string]$script:hudCodexIconMode).Trim().ToLowerInvariant()
+  if ($mode -eq "black") { return $true }
+  if ($mode -eq "white") { return $false }
+  return [bool]$script:hudDarkText
+}
+
 function Draw-BrandIcon($Graphics, [string]$Provider, [single]$X, [single]$Y, [single]$Size, [bool]$Running = $true) {
   $pixelSize = [math]::Max(8, [int][math]::Round($Size))
   if (Initialize-BrandSvgRenderer) {
-    $iconBitmap = [AiBatterySvgIcons]::GetBrandIcon($Provider, $pixelSize, $Running, [bool]$script:hudDarkText)
+    $iconBitmap = [AiBatterySvgIcons]::GetBrandIcon($Provider, $pixelSize, $Running, (Resolve-HudCodexIconDark))
     if ($iconBitmap) {
       $state = $Graphics.Save()
       try {
@@ -1000,11 +1032,11 @@ function Draw-HorizontalBrandHud($Graphics, [int]$Width, [int]$Height, $Texts, $
   $slotStep = Scale-HudValue 64
   $meterOffsetX = Scale-HudValue 24
   $meterW = Scale-HudValue 30
-  $meterH = [math]::Max(6, (Scale-HudValue 6))
+  $meterH = [math]::Max(4, (Scale-HudValue 6))
   if (($meterH % 2) -ne 0) { $meterH += 1 }
   $contentH = Scale-HudValue 26
   $originY = [int][math]::Floor(($Height - $contentH) / 2)
-  $pctFontSize = [single][math]::Max(10, (Scale-HudValue 11))
+  $pctFontSize = [single][math]::Max(6, (Scale-HudValue 11))
   $pctFont = [System.Drawing.Font]::new("Segoe UI", $pctFontSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
   $pctFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
 
@@ -1049,7 +1081,7 @@ function Draw-HorizontalBrandHud($Graphics, [int]$Width, [int]$Height, $Texts, $
 
       if ($null -ne $percent) {
         $clamped = [math]::Max(0, [math]::Min(100, [int]$percent))
-        $inset = [math]::Max(2, (Scale-HudValue 2))
+        $inset = if ($meterH -le 4) { 1 } else { [math]::Max(2, (Scale-HudValue 2)) }
         $innerW = [math]::Max(2, $meterW - ($inset * 2))
         $innerH = [math]::Max(2, $meterH - ($inset * 2))
         $fillW = [int][math]::Round(($clamped / 100.0) * $innerW)
@@ -1089,7 +1121,7 @@ function Draw-HorizontalBrandHud($Graphics, [int]$Width, [int]$Height, $Texts, $
         (Scale-HudValue 15)
       )
       $pctBackColor = if ($script:hudContrastBackdrop -or (-not $script:hudTransparentSurface)) {
-        [System.Drawing.Color]::FromArgb(28, 28, 32)
+        if ($script:hudDarkText) { [System.Drawing.Color]::FromArgb(244, 244, 248) } else { [System.Drawing.Color]::FromArgb(28, 28, 32) }
       } elseif ($script:hudDarkText) {
         [System.Drawing.Color]::FromArgb(254, 254, 254)
       } else {
@@ -1250,7 +1282,7 @@ function Draw-FittedRailText($Graphics, [string]$Text, [string]$Family, [single]
   $drawFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::PreserveGraphicsTranslateTransform
   $fitLimit = if ($FitMaxWidth -gt 0) { $FitMaxWidth } else { [math]::Max(10, $Rect.Width - 6) }
   $px = $StartPx
-  $minPx = [single][math]::Max(7.0, (Scale-HudValue 7))
+  $minPx = [single][math]::Max(5.5, (Scale-HudValue 7))
   $drawFont = $null
   try {
     while ($true) {
@@ -1351,7 +1383,7 @@ function Draw-VerticalRailHud($Graphics, [int]$Width, [int]$Height, $Texts, $Cus
       # 2. Vertical battery gauge (centered slim rail + bottom-to-top fill)
       $cx = [int][math]::Floor($Width / 2)
       $railW = [math]::Max(2, (Scale-HudValue 2))
-      $barW = [math]::Max(6, (Scale-HudValue 8))
+      $barW = [math]::Max(4, (Scale-HudValue 8))
       $railBrush = [System.Drawing.SolidBrush]::new($(if ($script:hudDarkText) { [System.Drawing.Color]::FromArgb(180, 180, 188) } else { [System.Drawing.Color]::FromArgb(84, 84, 94) }))
       try {
         $Graphics.FillRectangle($railBrush, [int]($cx - [math]::Floor($railW / 2)), $y, $railW, $batH)
@@ -1411,22 +1443,22 @@ function Format-DetailResetText([string]$Value) {
 function Get-HorizontalDetailCardLayout($Texts) {
   $rows = if ($Texts -and $Texts.Rows -and $Texts.Rows.Count -gt 0) { $Texts.Rows } else { @() }
   $rowCount = [math]::Max(1, $rows.Count)
-  $padX = Scale-HudValue 14
-  $padY = Scale-HudValue 8
-  $rowH = Scale-HudValue 36
-  $footerH = Scale-HudValue 34
-  $nameW = Scale-HudValue 52
-  $barX = $padX + $nameW + (Scale-HudValue 12)
-  $barW = Scale-HudValue 116
-  $barH = Scale-HudValue 8
-  $pctX = $barX + $barW + (Scale-HudValue 10)
-  $pctW = Scale-HudValue 40
-  $resetX = $pctX + $pctW + (Scale-HudValue 14)
+  $padX = Scale-HudDpiValue 14
+  $padY = Scale-HudDpiValue 8
+  $rowH = Scale-HudDpiValue 36
+  $footerH = Scale-HudDpiValue 34
+  $nameW = Scale-HudDpiValue 52
+  $barX = $padX + $nameW + (Scale-HudDpiValue 12)
+  $barW = Scale-HudDpiValue 116
+  $barH = Scale-HudDpiValue 8
+  $pctX = $barX + $barW + (Scale-HudDpiValue 10)
+  $pctW = Scale-HudDpiValue 40
+  $resetX = $pctX + $pctW + (Scale-HudDpiValue 14)
 
-  $metaFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  $metaFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $flags = [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
-  $resetW = Scale-HudValue 48
-  $weekW = Scale-HudValue 46
+  $resetW = Scale-HudDpiValue 48
+  $weekW = Scale-HudDpiValue 46
   $extraW = 0
   $hasWeek = $false
   try {
@@ -1435,27 +1467,27 @@ function Get-HorizontalDetailCardLayout($Texts) {
       if ($p.ResetValue) {
         $resetDisplay = Format-DetailResetText ([string]$p.ResetValue)
         $sz = [System.Windows.Forms.TextRenderer]::MeasureText($resetDisplay, $metaFont, [System.Drawing.Size]::new(512, 64), $flags)
-        $resetW = [math]::Max($resetW, [int]$sz.Width + (Scale-HudValue 2))
+        $resetW = [math]::Max($resetW, [int]$sz.Width + (Scale-HudDpiValue 2))
       }
       if ($p.WeekValue) {
         $hasWeek = $true
         $sz = [System.Windows.Forms.TextRenderer]::MeasureText([string]$p.WeekValue, $metaFont, [System.Drawing.Size]::new(512, 64), $flags)
-        $weekW = [math]::Max($weekW, [int]$sz.Width + (Scale-HudValue 2))
+        $weekW = [math]::Max($weekW, [int]$sz.Width + (Scale-HudDpiValue 2))
       }
       if (-not $p.ResetValue -and -not $p.WeekValue -and $p.ExtraText) {
         $sz = [System.Windows.Forms.TextRenderer]::MeasureText([string]$p.ExtraText, $metaFont, [System.Drawing.Size]::new(512, 64), $flags)
-        $extraW = [math]::Max($extraW, [int]$sz.Width + (Scale-HudValue 2))
+        $extraW = [math]::Max($extraW, [int]$sz.Width + (Scale-HudDpiValue 2))
       }
     }
   } finally {
     $metaFont.Dispose()
   }
 
-  $metaGap = Scale-HudValue 14
+  $metaGap = Scale-HudDpiValue 14
   $weekX = $resetX + $resetW + $metaGap
   $metaRight = if ($hasWeek) { $weekX + $weekW } else { $resetX + [math]::Max($resetW, $extraW) }
   $metaRight = [math]::Max($metaRight, ($resetX + $extraW))
-  $width = [math]::Max((Scale-HudValue 400), ($metaRight + $padX))
+  $width = [math]::Max((Scale-HudDpiValue 400), ($metaRight + $padX))
   # Shift week/reset right if card hit minimum width so right edge stays balanced.
   $extraShift = ($width - $padX) - $metaRight
   if ($extraShift -gt 0) {
@@ -1491,12 +1523,12 @@ function Get-HorizontalDetailCardSize($Texts) {
 }
 
 function Get-HorizontalDetailFooterRects([int]$Width, [int]$Height) {
-  $footerH = Scale-HudValue 34
+  $footerH = Scale-HudDpiValue 34
   $y = $Height - $footerH
-  $btnW = Scale-HudValue 86
+  $btnW = Scale-HudDpiValue 86
   return @{
-    Refresh = [System.Drawing.Rectangle]::new((Scale-HudValue 14), $y, $btnW, $footerH)
-    Quit = [System.Drawing.Rectangle]::new(($Width - $btnW - (Scale-HudValue 14)), $y, $btnW, $footerH)
+    Refresh = [System.Drawing.Rectangle]::new((Scale-HudDpiValue 14), $y, $btnW, $footerH)
+    Quit = [System.Drawing.Rectangle]::new(($Width - $btnW - (Scale-HudDpiValue 14)), $y, $btnW, $footerH)
   }
 }
 
@@ -1505,9 +1537,12 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
   $Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
   $Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
 
-  $bgPath = New-RoundedRectPath ([single]0.5) ([single]0.5) ([single]($Width - 1)) ([single]($Height - 1)) ([single](Scale-HudValue 10))
-  $bgBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(38, 38, 43))
-  $borderPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(72, 72, 78), 1.0)
+  $lightCard = [bool]$script:hudDarkText
+  $cardBack = if ($lightCard) { [System.Drawing.Color]::FromArgb(246, 246, 250) } else { [System.Drawing.Color]::FromArgb(38, 38, 43) }
+  $cardBorder = if ($lightCard) { [System.Drawing.Color]::FromArgb(204, 204, 212) } else { [System.Drawing.Color]::FromArgb(72, 72, 78) }
+  $bgPath = New-RoundedRectPath ([single]0.5) ([single]0.5) ([single]($Width - 1)) ([single]($Height - 1)) ([single](Scale-HudDpiValue 10))
+  $bgBrush = [System.Drawing.SolidBrush]::new($cardBack)
+  $borderPen = [System.Drawing.Pen]::new($cardBorder, 1.0)
   try {
     $Graphics.FillPath($bgBrush, $bgPath)
     $Graphics.DrawPath($borderPen, $bgPath)
@@ -1518,9 +1553,9 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
   }
 
   $layout = Get-HorizontalDetailCardLayout $Texts
-  $nameFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudValue 13), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-  $metaFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-  $footerFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  $nameFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 13), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+  $metaFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  $footerFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $leftFlags = [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
   $rightFlags = [System.Windows.Forms.TextFormatFlags]::Right -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
   $centerFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
@@ -1533,8 +1568,16 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
       $parts = $row.Parts
       $running = [bool]$parts.Running
       $percent = $parts.Percent
-      $primaryColor = if ($running) { [System.Drawing.Color]::FromArgb(245, 245, 247) } else { [System.Drawing.Color]::FromArgb(161, 161, 170) }
-      $metaColor = if ($running) { [System.Drawing.Color]::FromArgb(161, 161, 170) } else { [System.Drawing.Color]::FromArgb(142, 142, 147) }
+      $primaryColor = if ($lightCard) {
+        if ($running) { [System.Drawing.Color]::FromArgb(24, 24, 28) } else { [System.Drawing.Color]::FromArgb(110, 110, 118) }
+      } else {
+        if ($running) { [System.Drawing.Color]::FromArgb(245, 245, 247) } else { [System.Drawing.Color]::FromArgb(161, 161, 170) }
+      }
+      $metaColor = if ($lightCard) {
+        if ($running) { [System.Drawing.Color]::FromArgb(96, 96, 106) } else { [System.Drawing.Color]::FromArgb(132, 132, 140) }
+      } else {
+        if ($running) { [System.Drawing.Color]::FromArgb(161, 161, 170) } else { [System.Drawing.Color]::FromArgb(142, 142, 147) }
+      }
 
       $label = switch ([string]$row.Provider) {
         "claude" { "Claude" }
@@ -1546,8 +1589,18 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
 
       $barY = [single]($y + (($layout.RowH - $layout.BarH) / 2.0))
       $trackPath = New-RoundedRectPath ([single]$layout.BarX) $barY ([single]$layout.BarW) ([single]$layout.BarH) ([single]($layout.BarH / 2.0))
-      $trackBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb($(if ($running) { 26 } else { 15 }), 255, 255, 255))
-      $trackPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb($(if ($running) { 36 } else { 61 }), 255, 255, 255), 1.0)
+      $trackFill = if ($lightCard) {
+        if ($running) { [System.Drawing.Color]::FromArgb(224, 224, 232) } else { [System.Drawing.Color]::FromArgb(232, 232, 238) }
+      } else {
+        [System.Drawing.Color]::FromArgb($(if ($running) { 26 } else { 15 }), 255, 255, 255)
+      }
+      $trackStroke = if ($lightCard) {
+        [System.Drawing.Color]::FromArgb(196, 196, 204)
+      } else {
+        [System.Drawing.Color]::FromArgb($(if ($running) { 36 } else { 61 }), 255, 255, 255)
+      }
+      $trackBrush = [System.Drawing.SolidBrush]::new($trackFill)
+      $trackPen = [System.Drawing.Pen]::new($trackStroke, 1.0)
       try {
         $Graphics.FillPath($trackBrush, $trackPath)
         $Graphics.DrawPath($trackPen, $trackPath)
@@ -1560,17 +1613,17 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
       if ($null -ne $percent) {
         $clamped = [math]::Max(0, [math]::Min(100, [int]$percent))
         $fillW = [single](($clamped / 100.0) * $layout.BarW)
-        if ($clamped -gt 0 -and $fillW -lt (Scale-HudValue 4)) { $fillW = [single](Scale-HudValue 4) }
+        if ($clamped -gt 0 -and $fillW -lt (Scale-HudDpiValue 4)) { $fillW = [single](Scale-HudDpiValue 4) }
         if ($fillW -gt 0.5) {
           $fillPath = New-RoundedRectPath ([single]$layout.BarX) $barY $fillW ([single]$layout.BarH) ([single]($layout.BarH / 2.0))
           $fillColor = if (-not $running) {
-            [System.Drawing.Color]::FromArgb(161, 161, 170)
+            if ($lightCard) { [System.Drawing.Color]::FromArgb(148, 148, 156) } else { [System.Drawing.Color]::FromArgb(161, 161, 170) }
           } elseif ($clamped -le 20) {
-            [System.Drawing.Color]::FromArgb(255, 69, 58)
+            if ($lightCard) { [System.Drawing.Color]::FromArgb(220, 38, 38) } else { [System.Drawing.Color]::FromArgb(255, 69, 58) }
           } elseif ($clamped -le 40) {
-            [System.Drawing.Color]::FromArgb(255, 159, 10)
+            if ($lightCard) { [System.Drawing.Color]::FromArgb(217, 119, 6) } else { [System.Drawing.Color]::FromArgb(255, 159, 10) }
           } else {
-            [System.Drawing.Color]::FromArgb(48, 209, 88)
+            if ($lightCard) { [System.Drawing.Color]::FromArgb(34, 178, 72) } else { [System.Drawing.Color]::FromArgb(48, 209, 88) }
           }
           $fillBrush = [System.Drawing.SolidBrush]::new($fillColor)
           try {
@@ -1605,7 +1658,8 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
     }
 
     $divY = $Height - $layout.FooterH
-    $divPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(62, 62, 68), 1.0)
+    $divColor = if ($lightCard) { [System.Drawing.Color]::FromArgb(216, 216, 224) } else { [System.Drawing.Color]::FromArgb(62, 62, 68) }
+    $divPen = [System.Drawing.Pen]::new($divColor, 1.0)
     try {
       $Graphics.DrawLine($divPen, $layout.PadX, $divY, ($Width - $layout.PadX), $divY)
     } finally {
@@ -1613,9 +1667,11 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
     }
 
     $rects = Get-HorizontalDetailFooterRects $Width $Height
-    $footerColor = [System.Drawing.Color]::FromArgb(200, 200, 206)
-    [System.Windows.Forms.TextRenderer]::DrawText($Graphics, "Refresh", $footerFont, $rects.Refresh, $footerColor, $leftFlags)
-    [System.Windows.Forms.TextRenderer]::DrawText($Graphics, "Quit", $footerFont, $rects.Quit, $footerColor, $rightFlags)
+    $footerColor = if ($lightCard) { [System.Drawing.Color]::FromArgb(48, 48, 56) } else { [System.Drawing.Color]::FromArgb(200, 200, 206) }
+    $refreshText = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "Refresh" "새로고침" } else { "Refresh" }
+    $quitText = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "Quit" "종료" } else { "Quit" }
+    [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $refreshText, $footerFont, $rects.Refresh, $footerColor, $leftFlags)
+    [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $quitText, $footerFont, $rects.Quit, $footerColor, $rightFlags)
   } finally {
     $nameFont.Dispose()
     $metaFont.Dispose()

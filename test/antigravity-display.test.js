@@ -224,7 +224,7 @@ test("provider order persists, rejects bad values and drives capture, JSON and d
   assert.equal(image.status, 0, image.stderr);
   const svg = fs.readFileSync(image.stdout.trim(), "utf8");
   assert.match(svg, /<svg x="0" y="3" width="19"/);
-  assert.match(svg, /fill="#000000"/);
+  assert.match(svg, /fill="#FFFFFF"/);
   assert.doesNotMatch(svg, /#315CFF/);
   assert.match(svg, /#3186FF/);
   const detail = f.run(["--menu-detail-image"]);

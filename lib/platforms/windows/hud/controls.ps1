@@ -267,11 +267,19 @@ function Resize-HudToContent {
     }
     if (($form.Width -ne $desiredWidth) -or ($form.Height -ne $desiredHeight)) {
       $form.Size = [System.Drawing.Size]::new($desiredWidth, $desiredHeight)
-      $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
-      $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
-      $form.Location = [System.Drawing.Point]::new([int]$newX, [int]$newY)
-      Sync-HitFormBounds
-      Save-HudPositionIfReady
+      if (-not $script:resizeDrag) {
+        $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
+        $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
+        if ($script:positionSaveReady -and (Get-Command Get-OnScreenPoint -ErrorAction SilentlyContinue)) {
+          $form.Location = Get-OnScreenPoint ([int]$newX) ([int]$newY) ([int]$form.Width) ([int]$form.Height)
+        } else {
+          $form.Location = [System.Drawing.Point]::new([int]$newX, [int]$newY)
+        }
+        Sync-HitFormBounds
+        Save-HudPositionIfReady
+      } else {
+        Sync-HitFormBounds
+      }
     }
     if ($script:horizontalPaintPanel) { $script:horizontalPaintPanel.Invalidate() }
     if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) {
@@ -296,16 +304,24 @@ function Resize-HudToContent {
 
   if (([math]::Abs($form.Width - $desiredWidth) -gt 1) -or ($form.Height -ne $desiredHeight)) {
     $form.Size = [System.Drawing.Size]::new($desiredWidth, $desiredHeight)
-    $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
-    $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
-    $form.Location = [System.Drawing.Point]::new([int]$newX, [int]$newY)
-    Sync-HitFormBounds
-    Save-HudPositionIfReady
+    if (-not $script:resizeDrag) {
+      $newX = if ($script:hudAnchorX -eq "right") { $oldRight - $form.Width } else { $form.Left }
+      $newY = if ($script:hudAnchorY -eq "bottom") { $oldBottom - $form.Height } else { $form.Top }
+      if ($script:positionSaveReady -and (Get-Command Get-OnScreenPoint -ErrorAction SilentlyContinue)) {
+        $form.Location = Get-OnScreenPoint ([int]$newX) ([int]$newY) ([int]$form.Width) ([int]$form.Height)
+      } else {
+        $form.Location = [System.Drawing.Point]::new([int]$newX, [int]$newY)
+      }
+      Sync-HitFormBounds
+      Save-HudPositionIfReady
+    } else {
+      Sync-HitFormBounds
+    }
   }
 }
 
 function Show-HudMessage([string]$Message) {
-  $key = "message:$Message|$script:hudScale|$script:hudDarkText|$script:hudHorizontalPanel"
+  $key = "message:$Message|$script:hudScale|$script:hudDarkText|$script:hudContrastBackdrop|$script:hudCodexIconMode|$script:hudHorizontalPanel"
   if ($script:hudVisualKey -eq $key) { return }
   $script:hudVisualKey = $null
   $script:latestHudTexts = $null
@@ -367,7 +383,7 @@ function Update-HudFromSnapshot($Snapshot) {
          Running = $_.Parts.Running; Color = $_.Parts.TextColor.ToArgb();
          Reset = $_.Parts.ResetValue; Week = $_.Parts.WeekValue; Extra = $_.Parts.ExtraText }
     })
-    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText; Layout = $script:hudCustomLayout } | ConvertTo-Json -Depth 5 -Compress)
+    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText; Backdrop = [bool]$script:hudContrastBackdrop; CodexIcon = [string]$script:hudCodexIconMode; Layout = $script:hudCustomLayout } | ConvertTo-Json -Depth 5 -Compress)
     if ($script:hudVisualKey -eq $key) {
       Invalidate-DockedTuiIfChanged $Snapshot
       Update-HudVisibilityForFullscreen

@@ -1,4 +1,4 @@
-param(
+﻿param(
   [int]$Interval = 2,
   [string]$Position = $(if ($env:AI_BATTERY_HUD_POSITION) { $env:AI_BATTERY_HUD_POSITION } elseif ($env:CLAUDEX_BATTERY_HUD_POSITION) { $env:CLAUDEX_BATTERY_HUD_POSITION } else { "saved" }),
   [ValidateSet("tray", "statusline", "floating", "icon", "rail", "horizontal")]
@@ -7,6 +7,9 @@ param(
   [string]$BatteryCommandBase64 = "",
   [string]$InitialJsonBase64 = "",
   [int]$Width = 282,
+  [double]$Scale = $(if ($env:AI_BATTERY_HUD_SCALE) { [double]$env:AI_BATTERY_HUD_SCALE } elseif ($env:CLAUDEX_BATTERY_HUD_SCALE) { [double]$env:CLAUDEX_BATTERY_HUD_SCALE } else { 0.0 }),
+  [ValidateSet("", "white", "black")]
+  [string]$CodexIcon = $(if ($env:AI_BATTERY_CODEX_ICON_COLOR) { $env:AI_BATTERY_CODEX_ICON_COLOR } else { "" }),
   [string]$Backdrop = $(if ($env:AI_BATTERY_HUD_BACKDROP) { $env:AI_BATTERY_HUD_BACKDROP } elseif ($env:CLAUDEX_BATTERY_HUD_BACKDROP) { $env:CLAUDEX_BATTERY_HUD_BACKDROP } else { "off" }),
   [string]$Text = $(if ($env:AI_BATTERY_HUD_TEXT) { $env:AI_BATTERY_HUD_TEXT } elseif ($env:CLAUDEX_BATTERY_HUD_TEXT) { $env:CLAUDEX_BATTERY_HUD_TEXT } else { "light" }),
   [string]$Transparent = "",
@@ -31,7 +34,32 @@ param(
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
-if ($env:AI_BATTERY_HUD_DEBUG_LOG) { Add-Content $env:AI_BATTERY_HUD_DEBUG_LOG "boot dock=$DockWindowHandle placement=$DockPlacement once=$Once mode=$Mode" }
+if ($env:AI_BATTERY_HUD_DEBUG_LOG) { Add-Content $env:AI_BATTERY_HUD_DEBUG_LOG "boot dock=$DockWindowHandle placement=$DockPlacement once=$Once mode=$Mode scale=$Scale codexIcon=$CodexIcon" }
+
+function Get-HudUiLanguage {
+  $candidates = @()
+  if (-not [string]::IsNullOrWhiteSpace($env:LANGUAGE)) {
+    $candidates += ($env:LANGUAGE -split ":")
+  } else {
+    foreach ($val in @($env:LC_ALL, $env:LC_MESSAGES, $env:LANG)) {
+      if (-not [string]::IsNullOrWhiteSpace($val)) { $candidates += $val }
+    }
+    try { $candidates += [System.Globalization.CultureInfo]::CurrentUICulture.Name } catch { }
+  }
+  foreach ($candidate in $candidates) {
+    $base = ([string]$candidate).Trim().ToLowerInvariant() -replace '[_@.\-].*$', ''
+    if ($base -eq "ko") { return "ko" }
+    if ($base -eq "en") { return "en" }
+    if ((@("c", "posix") -contains $base) -and (-not [string]::IsNullOrWhiteSpace($env:LANGUAGE))) { return "en" }
+  }
+  return "en"
+}
+
+$script:hudLanguage = Get-HudUiLanguage
+function Get-HudUiText([string]$English, [string]$Korean) {
+  if ($script:hudLanguage -eq "ko") { return $Korean }
+  return $English
+}
 
 if (-not [string]::IsNullOrWhiteSpace($BatteryCommandBase64)) {
   try {
@@ -366,6 +394,7 @@ function Write-HudPosition($Point) {
       Y = [int]$Point.Y
       Width = $width
       Height = $height
+      Scale = [double]$script:hudUserScale
     } | ConvertTo-Json -Compress
     Write-HudTextAtomic (Get-HudStatePath) $payload
   } catch {
@@ -450,6 +479,9 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 public class AiBatteryHudForm : Form {
   private const int WM_GETMINMAXINFO = 0x0024;
+  private const int WM_MOUSEWHEEL = 0x020A;
+  private const int MK_CONTROL = 0x0008;
+  public event Action<int> HudCtrlWheel;
   [StructLayout(LayoutKind.Sequential)]
   private struct POINT {
     public int X;
@@ -464,6 +496,19 @@ public class AiBatteryHudForm : Form {
     public POINT ptMaxTrackSize;
   }
   protected override void WndProc(ref Message m) {
+    if (m.Msg == WM_MOUSEWHEEL) {
+      long wp = m.WParam.ToInt64();
+      int keys = (int)(wp & 0xFFFF);
+      if ((keys & MK_CONTROL) != 0) {
+        int delta = (short)((wp >> 16) & 0xFFFF);
+        var handler = HudCtrlWheel;
+        if (handler != null) {
+          handler(delta);
+          m.Result = IntPtr.Zero;
+          return;
+        }
+      }
+    }
     base.WndProc(ref m);
     if (m.Msg == WM_GETMINMAXINFO && m.LParam != IntPtr.Zero) {
       MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(MINMAXINFO));
@@ -507,6 +552,24 @@ try {
 } catch {
   # The default is already GDI text rendering on older WinForms.
 }
+
+$script:hudUserScale = 1.0
+if ($DockWindowHandle -eq 0) {
+  if ($Scale -gt 0) {
+    $script:hudUserScale = [math]::Round([math]::Max(0.5, [math]::Min(3.0, [double]$Scale)), 2)
+  } elseif ($Position -eq "saved") {
+    $savedForScale = Read-HudPlacement
+    if ($savedForScale -and $null -ne $savedForScale.Scale) {
+      try {
+        $parsedSavedScale = [double]$savedForScale.Scale
+        if (-not [double]::IsNaN($parsedSavedScale) -and -not [double]::IsInfinity($parsedSavedScale) -and $parsedSavedScale -ge 0.5 -and $parsedSavedScale -le 3.0) {
+          $script:hudUserScale = [math]::Round($parsedSavedScale, 2)
+        }
+      } catch { }
+    }
+  }
+}
+$script:hudCodexIconMode = ([string]$CodexIcon).Trim().ToLowerInvariant()
 
 . (Join-Path $PSScriptRoot "rendering.ps1")
 
@@ -684,6 +747,13 @@ $script:hudSurfaceBackColor = if ($script:hudTransparentSurface) {
 } else {
   $script:hudChromeBackColor
 }
+$script:hudStackBackColor = if ($script:dockTuiStatusline) {
+  $script:hudChromeBackColor
+} elseif ($script:hudContrastBackdrop -or (-not $script:hudTransparentSurface)) {
+  $script:hudChromeBackColor
+} else {
+  $script:hudSurfaceBackColor
+}
 $form.Opacity = if ($script:dockTuiStatusline) {
   1.0
 } else {
@@ -701,7 +771,9 @@ function New-HudMainFont {
       [System.Drawing.GraphicsUnit]::Pixel
     )
   }
-  return [System.Drawing.Font]::new("Segoe UI", $(if ($Mode -eq "statusline") { 8.5 } else { 9 }), [System.Drawing.FontStyle]::Regular)
+  $basePt = if ($Mode -eq "statusline") { 8.5 } else { 9.0 }
+  $scaledPt = [single][math]::Max(5.5, ($basePt * (Clamp-HudUserScale $script:hudUserScale)))
+  return [System.Drawing.Font]::new("Segoe UI", $scaledPt, [System.Drawing.FontStyle]::Regular)
 }
 
 function New-HudSymbolFont {
@@ -713,11 +785,14 @@ function New-HudSymbolFont {
       [System.Drawing.GraphicsUnit]::Pixel
     )
   }
-  return [System.Drawing.Font]::new("Cascadia Mono", $(if ($Mode -eq "statusline") { 11.5 } else { 12 }), [System.Drawing.FontStyle]::Regular)
+  $basePt = if ($Mode -eq "statusline") { 11.5 } else { 12.0 }
+  $scaledPt = [single][math]::Max(7.0, ($basePt * (Clamp-HudUserScale $script:hudUserScale)))
+  return [System.Drawing.Font]::new("Cascadia Mono", $scaledPt, [System.Drawing.FontStyle]::Regular)
 }
 
 $font = New-HudMainFont
 $symbolFont = New-HudSymbolFont
+$menuFont = [System.Drawing.Font]::new("Segoe UI", 9, [System.Drawing.FontStyle]::Regular)
 
 $panel = New-Object System.Windows.Forms.TableLayoutPanel
 Enable-HudDoubleBuffering $panel
@@ -732,7 +807,7 @@ $panel.Padding = if ($script:dockTuiStatusline) {
 } else {
   New-HudPadding 10 7 10 6
 }
-$panel.BackColor = $script:hudSurfaceBackColor
+$panel.BackColor = $script:hudStackBackColor
 $panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, $(if ($script:dockTuiStatusline) { 100 } else { 50 }))) | Out-Null
 if (-not $script:dockTuiStatusline) {
   $panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 50)) | Out-Null
@@ -748,7 +823,7 @@ function New-HudRow {
   $row.WrapContents = $false
   $row.Margin = [System.Windows.Forms.Padding]::new(0)
   $row.Padding = [System.Windows.Forms.Padding]::new(0)
-  $row.BackColor = $script:hudSurfaceBackColor
+  $row.BackColor = if ($null -ne $script:hudStackBackColor) { $script:hudStackBackColor } else { $script:hudSurfaceBackColor }
   return $row
 }
 
@@ -759,7 +834,7 @@ function New-HudLabel([int]$RightMargin = 0) {
   $label.Height = Scale-HudValue 18
   $label.Font = $font
   $label.UseCompatibleTextRendering = $false
-  $label.BackColor = $script:hudSurfaceBackColor
+  $label.BackColor = if ($null -ne $script:hudStackBackColor) { $script:hudStackBackColor } else { $script:hudSurfaceBackColor }
   $label.Margin = New-HudPadding 0 0 $RightMargin 0
   $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
   return $label
@@ -770,7 +845,7 @@ function New-HudIconBox {
   $box.Width = Scale-HudValue 40
   $box.Height = Scale-HudValue 18
   $box.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
-  $box.BackColor = $script:hudSurfaceBackColor
+  $box.BackColor = if ($null -ne $script:hudStackBackColor) { $script:hudStackBackColor } else { $script:hudSurfaceBackColor }
   $box.ForeColor = Get-HudBatteryTextColor $true
   $box.Margin = New-HudPadding 0 0 2 0
   $box.add_Paint({
@@ -1107,12 +1182,145 @@ function Test-PointInBounds($Bounds, [System.Drawing.Point]$Point) {
 }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$menu.Font = $font
+$menu.Font = $menuFont
 $menu.AutoClose = $true
 $script:hudMenuOpenedAt = [datetime]::UtcNow
 $script:hudMenuLastInsideAt = [datetime]::UtcNow
 $script:hudMenuReadyForOutsideClick = $false
 $toggleLayoutItem = $null
+$iconModeItem = $null
+$railModeItem = $null
+$stackModeItem = $null
+$largerSizeItem = $null
+$smallerSizeItem = $null
+$resetSizeItem = $null
+$whiteTextItem = $null
+$blackTextItem = $null
+$backdropItem = $null
+
+function Update-HudMenuChecks {
+  if ($iconModeItem) { $iconModeItem.Checked = ($script:hudCustomLayout -eq "icon") }
+  if ($railModeItem) { $railModeItem.Checked = ($script:hudCustomLayout -eq "rail") }
+  if ($stackModeItem) { $stackModeItem.Checked = ($script:hudCustomLayout -eq "stack") }
+  if ($whiteTextItem) { $whiteTextItem.Checked = (-not $script:hudDarkText) }
+  if ($blackTextItem) { $blackTextItem.Checked = ([bool]$script:hudDarkText) }
+  if ($backdropItem) { $backdropItem.Checked = ([bool]$script:hudContrastBackdrop) }
+  if ($resetSizeItem) {
+    $pct = [int][math]::Round((Clamp-HudUserScale $script:hudUserScale) * 100)
+    $resetSizeItem.Text = if ($pct -eq 100) {
+      Get-HudUiText "Reset Size (100%)" "기본 크기 (100%)"
+    } else {
+      Get-HudUiText "Reset Size (100%) · $pct%" "기본 크기 (100%) · $pct%"
+    }
+  }
+}
+
+function Apply-HudAppearance {
+  if ($script:dockTuiStatusline) { return }
+  $script:hudChromeBackColor = if ($script:hudDarkText) {
+    [System.Drawing.Color]::FromArgb(244, 244, 248)
+  } else {
+    [System.Drawing.Color]::FromArgb(24, 24, 24)
+  }
+  if ($script:hudTransparentSurface) {
+    $transparentBackColor = if ($script:hudDarkText) {
+      [System.Drawing.Color]::FromArgb(254, 254, 254)
+    } else {
+      [System.Drawing.Color]::FromArgb(18, 18, 18)
+    }
+    $form.BackColor = $transparentBackColor
+    $form.TransparencyKey = $transparentBackColor
+  } else {
+    $form.BackColor = $script:hudChromeBackColor
+  }
+  $script:hudSurfaceBackColor = if ($script:hudTransparentSurface) {
+    $form.BackColor
+  } else {
+    $script:hudChromeBackColor
+  }
+  $script:hudStackBackColor = if ($script:hudContrastBackdrop -or (-not $script:hudTransparentSurface)) {
+    $script:hudChromeBackColor
+  } else {
+    $script:hudSurfaceBackColor
+  }
+  $panel.BackColor = $script:hudStackBackColor
+  if ($script:horizontalPaintPanel) {
+    $script:horizontalPaintPanel.BackColor = $script:hudSurfaceBackColor
+  }
+  $dividerColor = Get-DividerColor
+  foreach ($entry in $script:hudProviderRows.Values) {
+    $entry.Row.BackColor = $script:hudStackBackColor
+    foreach ($ctrl in $entry.Controls) {
+      if ($ctrl -is [System.Windows.Forms.Panel]) {
+        $ctrl.BackColor = $dividerColor
+      } else {
+        $ctrl.BackColor = $script:hudStackBackColor
+      }
+    }
+  }
+  if ($providerDivider) { $providerDivider.BackColor = $dividerColor }
+  if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed) {
+    $script:detailPopupForm.BackColor = if ($script:hudDarkText) {
+      [System.Drawing.Color]::FromArgb(246, 246, 250)
+    } else {
+      [System.Drawing.Color]::FromArgb(38, 38, 43)
+    }
+    $script:detailPopupForm.Invalidate()
+  }
+  $script:hudBatteryRenderKeys = @{}
+  $script:hudVisualKey = $null
+  Update-HudFromSnapshot $script:latestSnapshot
+  if ($script:horizontalPaintPanel) { $script:horizontalPaintPanel.Invalidate() }
+  $form.Invalidate($true)
+  Update-HudMenuChecks
+}
+
+function Set-HudUserScale([double]$NextScale, [switch]$SkipSave) {
+  if ($script:dockTuiStatusline) { return }
+  $clamped = Clamp-HudUserScale $NextScale
+  if ([math]::Abs($clamped - $script:hudUserScale) -lt 0.005) { return }
+  $script:hudUserScale = $clamped
+  Update-HudDpiScale
+  $script:hudTwoRowHeight = Scale-HudValue 44
+  $script:hudOneRowHeight = [math]::Max((Scale-HudValue 20), $script:hudTwoRowHeight - (Scale-HudValue 18))
+
+  $oldFont = $script:font
+  $oldSymbolFont = $script:symbolFont
+  $script:font = New-HudMainFont
+  $script:symbolFont = New-HudSymbolFont
+
+  $panel.Padding = if (@("floating", "statusline", "icon", "rail", "horizontal") -contains $Mode) {
+    New-HudPadding 6 4 2 3
+  } else {
+    New-HudPadding 10 7 10 6
+  }
+  foreach ($entry in $script:hudProviderRows.Values) {
+    foreach ($ctrl in $entry.Controls) {
+      if ($ctrl -is [System.Windows.Forms.Label]) {
+        $ctrl.Font = $script:font
+        $ctrl.Height = Scale-HudValue 18
+      } elseif ($ctrl -is [System.Windows.Forms.PictureBox]) {
+        $ctrl.Width = Scale-HudValue 42
+        $ctrl.Height = Scale-HudValue 18
+        $ctrl.Margin = New-HudPadding 0 0 2 0
+      } elseif ($ctrl -is [System.Windows.Forms.Panel]) {
+        $ctrl.Width = Scale-HudValue 1
+        $ctrl.Height = Scale-HudValue 12
+        $ctrl.Margin = New-HudPadding 4 3 4 3
+      }
+    }
+  }
+  if ($oldFont) { try { $oldFont.Dispose() } catch { } }
+  if ($oldSymbolFont) { try { $oldSymbolFont.Dispose() } catch { } }
+
+  $script:hudBatteryRenderKeys = @{}
+  $script:hudVisualKey = $null
+  Update-HudFromSnapshot $script:latestSnapshot
+  if ($script:horizontalPaintPanel) { $script:horizontalPaintPanel.Invalidate() }
+  if (-not $SkipSave) { Save-HudPositionIfReady }
+  Update-HudMenuChecks
+}
+
 if (-not $script:dockTuiStatusline) {
   $setHudLayout = {
     param([string]$NextLayout)
@@ -1126,16 +1334,48 @@ if (-not $script:dockTuiStatusline) {
     }
     $script:hudVisualKey = $null
     Update-HudFromSnapshot $script:latestSnapshot
+    Update-HudMenuChecks
   }
-  $iconModeItem = $menu.Items.Add("Icon Panel")
+  $iconModeItem = $menu.Items.Add((Get-HudUiText "Icon Panel" "아이콘 패널"))
   $iconModeItem.add_Click({ & $setHudLayout "icon" })
-  $railModeItem = $menu.Items.Add("Rail Panel")
+  $railModeItem = $menu.Items.Add((Get-HudUiText "Rail Panel" "세로 레일"))
   $railModeItem.add_Click({ & $setHudLayout "rail" })
-  $stackModeItem = $menu.Items.Add("Stack Panel")
+  $stackModeItem = $menu.Items.Add((Get-HudUiText "Stack Panel" "스택 패널"))
   $stackModeItem.add_Click({ & $setHudLayout "stack" })
   $menu.Items.Add("-") | Out-Null
+
+  $largerSizeItem = $menu.Items.Add((Get-HudUiText "Larger (+)" "크게 (+)"))
+  $largerSizeItem.add_Click({ Set-HudUserScale ($script:hudUserScale + 0.15) })
+  $smallerSizeItem = $menu.Items.Add((Get-HudUiText "Smaller (-)" "작게 (-)"))
+  $smallerSizeItem.add_Click({ Set-HudUserScale ($script:hudUserScale - 0.15) })
+  $resetSizeItem = $menu.Items.Add((Get-HudUiText "Reset Size (100%)" "기본 크기 (100%)"))
+  $resetSizeItem.add_Click({ Set-HudUserScale 1.0 })
+  $menu.Items.Add("-") | Out-Null
+
+  $whiteTextItem = $menu.Items.Add((Get-HudUiText "White Text" "흰색 글자"))
+  $whiteTextItem.add_Click({
+    $script:hudDarkText = $false
+    $script:hudCodexIconMode = ""
+    Apply-HudAppearance
+  })
+  $blackTextItem = $menu.Items.Add((Get-HudUiText "Black Text" "검은색 글자"))
+  $blackTextItem.add_Click({
+    $script:hudDarkText = $true
+    $script:hudCodexIconMode = ""
+    Apply-HudAppearance
+  })
+  $backdropItem = $menu.Items.Add((Get-HudUiText "Backdrop" "배경 표시"))
+  $backdropItem.add_Click({
+    $script:hudContrastBackdrop = -not $script:hudContrastBackdrop
+    Apply-HudAppearance
+  })
+  $menu.Items.Add("-") | Out-Null
+
+  $refreshMenuItem = $menu.Items.Add((Get-HudUiText "Refresh" "새로고침"))
+  $refreshMenuItem.add_Click({ try { Start-SnapshotFetch } catch { } })
+  Update-HudMenuChecks
 }
-$exitItem = $menu.Items.Add("Exit")
+$exitItem = $menu.Items.Add((Get-HudUiText "Quit AI Battery" "AI Battery 종료"))
 $exitItem.add_Click({ $form.Close() })
 $menu.add_Opened({
   $script:hudMenuOpenedAt = [datetime]::UtcNow
@@ -1329,7 +1569,7 @@ function Update-HorizontalDetailPopupBounds {
   $script:detailPopupForm.Size = $size
   $screen = [System.Windows.Forms.Screen]::FromControl($form)
   $work = $screen.WorkingArea
-  $gap = Scale-HudValue 6
+  $gap = Scale-HudDpiValue 6
   $x = $form.Left + [int][math]::Floor(($form.Width - $size.Width) / 2)
   $x = [math]::Max($work.Left + $gap, [math]::Min($work.Right - $size.Width - $gap, $x))
   $y = $form.Bottom + $gap
@@ -1338,7 +1578,7 @@ function Update-HorizontalDetailPopupBounds {
   }
   $y = [math]::Max($work.Top + $gap, [math]::Min($work.Bottom - $size.Height - $gap, $y))
   $script:detailPopupForm.Location = [System.Drawing.Point]::new([int]$x, [int]$y)
-  $regionPath = New-RoundedRectPath ([single]0) ([single]0) ([single]$size.Width) ([single]$size.Height) ([single](Scale-HudValue 10))
+  $regionPath = New-RoundedRectPath ([single]0) ([single]0) ([single]$size.Width) ([single]$size.Height) ([single](Scale-HudDpiValue 10))
   try {
     $oldRegion = $script:detailPopupForm.Region
     $script:detailPopupForm.Region = [System.Drawing.Region]::new($regionPath)
@@ -1364,7 +1604,11 @@ function Toggle-HorizontalDetailPopup {
     $popup.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
     $popup.ShowInTaskbar = $false
     $popup.TopMost = $true
-    $popup.BackColor = [System.Drawing.Color]::FromArgb(38, 38, 43)
+    $popup.BackColor = if ($script:hudDarkText) {
+      [System.Drawing.Color]::FromArgb(246, 246, 250)
+    } else {
+      [System.Drawing.Color]::FromArgb(38, 38, 43)
+    }
     $popup.add_Paint({
       param($sender, $event)
       Draw-HorizontalDetailCard $event.Graphics $sender.Width $sender.Height $script:latestHudTexts
@@ -1399,12 +1643,64 @@ $dragging = $false
 $dragOffset = [System.Drawing.Point]::new(0, 0)
 $script:dragStartScreen = [System.Drawing.Point]::new(0, 0)
 $script:dragMoved = $false
+$script:resizeDrag = $null
+
+function Get-HudResizeCorner([int]$LocalX, [int]$LocalY, [int]$Width, [int]$Height) {
+  if ($script:dockTuiStatusline -or $Width -le 0 -or $Height -le 0) { return $null }
+  $maxZone = [math]::Max(10, (Scale-HudDpiValue 12))
+  $zone = [math]::Max(6, [math]::Min($maxZone, [int][math]::Floor([math]::Min($Width, $Height) / 4)))
+  $left = $LocalX -lt $zone
+  $right = $LocalX -ge ($Width - $zone)
+  $top = $LocalY -lt $zone
+  $bottom = $LocalY -ge ($Height - $zone)
+  if ($top -and $left) { return "nw" }
+  if ($top -and $right) { return "ne" }
+  if ($bottom -and $left) { return "sw" }
+  if ($bottom -and $right) { return "se" }
+  return $null
+}
+
+function Set-HudResizeCursor([string]$Corner) {
+  $cursor = if ($Corner -eq "nw" -or $Corner -eq "se") {
+    [System.Windows.Forms.Cursors]::SizeNWSE
+  } elseif ($Corner -eq "ne" -or $Corner -eq "sw") {
+    [System.Windows.Forms.Cursors]::SizeNESW
+  } else {
+    [System.Windows.Forms.Cursors]::Default
+  }
+  foreach ($target in @($form, $hitForm, $panel, $script:horizontalPaintPanel)) {
+    if ($target -and -not $target.IsDisposed -and $target.Cursor -ne $cursor) {
+      $target.Cursor = $cursor
+    }
+  }
+}
+
 $mouseDown = {
   param($sender, $event)
   if ($event.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+    $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
+    $localX = $screenPoint.X - $form.Left
+    $localY = $screenPoint.Y - $form.Top
+    $corner = Get-HudResizeCorner $localX $localY $form.Width $form.Height
+    if ($corner) {
+      $script:dragging = $false
+      $script:dragMoved = $false
+      $script:resizeDrag = @{
+        Corner = $corner
+        StartX = $screenPoint.X
+        StartY = $screenPoint.Y
+        StartScale = [double]$script:hudUserScale
+        StartLeft = [int]$form.Left
+        StartTop = [int]$form.Top
+        StartWidth = [math]::Max(1, [int]$form.Width)
+        StartHeight = [math]::Max(1, [int]$form.Height)
+        Moved = $false
+      }
+      Set-HudResizeCursor $corner
+      return
+    }
     $script:dragging = $true
     $script:dragMoved = $false
-    $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
     $script:dragStartScreen = $screenPoint
     $script:dragOffset = [System.Drawing.Point]::new(
       ($screenPoint.X - $form.Location.X),
@@ -1414,8 +1710,31 @@ $mouseDown = {
 }
 $mouseMove = {
   param($sender, $event)
+  $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
+  if ($script:resizeDrag) {
+    $dx = $screenPoint.X - $script:resizeDrag.StartX
+    $dy = $screenPoint.Y - $script:resizeDrag.StartY
+    if ((-not $script:resizeDrag.Moved) -and (([math]::Abs($dx) -ge 2) -or ([math]::Abs($dy) -ge 2))) {
+      $script:resizeDrag.Moved = $true
+      Hide-HorizontalDetailPopup
+    }
+    if ($script:resizeDrag.Moved) {
+      $sx = if ($script:resizeDrag.Corner.Contains("w")) { -$dx } else { $dx }
+      $sy = if ($script:resizeDrag.Corner.Contains("n")) { -$dy } else { $dy }
+      $aspect = [double]$script:resizeDrag.StartWidth / [double]$script:resizeDrag.StartHeight
+      $deltaW = ($sx + ($sy * $aspect)) / 2.0
+      $nextScale = Clamp-HudUserScale ($script:resizeDrag.StartScale * (($script:resizeDrag.StartWidth + $deltaW) / [double]$script:resizeDrag.StartWidth))
+      if ([math]::Abs($nextScale - $script:hudUserScale) -ge 0.02) {
+        Set-HudUserScale $nextScale -SkipSave
+        $nextX = if ($script:resizeDrag.Corner.Contains("w")) { $script:resizeDrag.StartLeft + ($script:resizeDrag.StartWidth - $form.Width) } else { $script:resizeDrag.StartLeft }
+        $nextY = if ($script:resizeDrag.Corner.Contains("n")) { $script:resizeDrag.StartTop + ($script:resizeDrag.StartHeight - $form.Height) } else { $script:resizeDrag.StartTop }
+        $form.Location = [System.Drawing.Point]::new([int]$nextX, [int]$nextY)
+        Sync-HitFormBounds
+      }
+    }
+    return
+  }
   if ($script:dragging) {
-    $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
     if ((-not $script:dragMoved) -and (([math]::Abs($screenPoint.X - $script:dragStartScreen.X) -ge 4) -or ([math]::Abs($screenPoint.Y - $script:dragStartScreen.Y) -ge 4))) {
       $script:dragMoved = $true
       Hide-HorizontalDetailPopup
@@ -1424,10 +1743,27 @@ $mouseMove = {
       $form.Location = [System.Drawing.Point]::new(($screenPoint.X - $script:dragOffset.X), ($screenPoint.Y - $script:dragOffset.Y))
       Sync-HitFormBounds
     }
+    return
   }
+  $localX = $screenPoint.X - $form.Left
+  $localY = $screenPoint.Y - $form.Top
+  Set-HudResizeCursor (Get-HudResizeCorner $localX $localY $form.Width $form.Height)
 }
 $mouseUp = {
   param($sender, $event)
+  if ($script:resizeDrag) {
+    $wasResizeMoved = [bool]$script:resizeDrag.Moved
+    $script:resizeDrag = $null
+    $screenPoint = $sender.PointToScreen([System.Drawing.Point]::new($event.X, $event.Y))
+    Set-HudResizeCursor (Get-HudResizeCorner ($screenPoint.X - $form.Left) ($screenPoint.Y - $form.Top) $form.Width $form.Height)
+    if ($wasResizeMoved) {
+      Save-HudPositionIfReady
+      Ensure-HudTopMost
+    } elseif ($script:hudHorizontalPanel) {
+      Toggle-HorizontalDetailPopup
+    }
+    return
+  }
   $wasDragging = $script:dragging
   $wasMoved = $script:dragMoved
   $script:dragging = $false
@@ -1440,6 +1776,12 @@ $mouseUp = {
     Set-HudAnchorFromPlacement $form.Location ([Nullable[int]]$form.Width) ([Nullable[int]]$form.Height)
     Write-HudPosition $form.Location
     Ensure-HudTopMost
+  }
+}
+$mouseLeave = {
+  param($sender, $event)
+  if (-not $script:resizeDrag) {
+    Set-HudResizeCursor $null
   }
 }
 # A docked HUD is glued to its terminal window; dragging and position saving
@@ -1462,6 +1804,17 @@ if ($canMove) {
     $control.add_MouseDown($mouseDown)
     $control.add_MouseMove($mouseMove)
     $control.add_MouseUp($mouseUp)
+    $control.add_MouseLeave($mouseLeave)
+  }
+  $ctrlWheelHandler = [Action[int]]{
+    param($delta)
+    $step = if ($delta -gt 0) { 0.1 } elseif ($delta -lt 0) { -0.1 } else { 0 }
+    if ($step -ne 0) { Set-HudUserScale ($script:hudUserScale + $step) }
+  }
+  foreach ($wheelForm in @($form, $hitForm)) {
+    if ($wheelForm -and ($wheelForm -is [AiBatteryHudForm])) {
+      $wheelForm.add_HudCtrlWheel($ctrlWheelHandler)
+    }
   }
 }
 
@@ -1636,6 +1989,7 @@ $form.add_FormClosed({
   }
   $font.Dispose()
   $symbolFont.Dispose()
+  if ($menuFont) { $menuFont.Dispose() }
   if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed) {
     $script:detailPopupForm.Close()
     $script:detailPopupForm.Dispose()

@@ -58,3 +58,123 @@ test("Windows TUI density keeps 5h between full detail and summary at every font
     checked: 27, fits: true, primaryOnly: true, exactSteps: true
   });
 });
+
+test("Windows HUD supports user scaling, corner resize geometry, Codex icon override, and light/dark backdrop rendering", { skip: process.platform !== "win32" && !isWsl() }, () => {
+  let hudDir = fileURLToPath(new URL("../lib/platforms/windows/hud", import.meta.url));
+  if (process.platform !== "win32") {
+    const mapped = spawnSync("wslpath", ["-w", hudDir], { encoding: "utf8" });
+    assert.equal(mapped.status, 0, mapped.stderr);
+    hudDir = mapped.stdout.trim();
+  }
+  const ps = [
+    "$ErrorActionPreference = 'Stop'",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    `$source = '${hudDir.replace(/'/g, "''")}'`,
+    // Syntax check every Windows HUD PowerShell module
+    "foreach ($f in @('main.ps1', 'rendering.ps1', 'controls.ps1', 'snapshot.ps1', 'windowing.ps1', 'native.ps1', 'dock.ps1')) {",
+    "  $tokens = $null; $errors = $null",
+    "  [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $source $f), [ref]$tokens, [ref]$errors)",
+    "  if ($errors) { throw ($f + ': ' + ($errors | Out-String)) }",
+    "}",
+    // Import function definitions from snapshot.ps1 and rendering.ps1
+    "foreach ($f in @('snapshot.ps1', 'rendering.ps1')) {",
+    "  $tokens = $null; $errors = $null",
+    "  $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $source $f), [ref]$tokens, [ref]$errors)",
+    "  foreach ($s in $ast.EndBlock.Statements) { if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { Invoke-Expression $s.Extent.Text } }",
+    "}",
+    // Import Get-HudResizeCorner and AiBatteryHudForm compilation from main.ps1
+    "$tokens = $null; $errors = $null",
+    "$mainAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $source 'main.ps1'), [ref]$tokens, [ref]$errors)",
+    "$cornerFn = $mainAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-HudResizeCorner' }, $true)",
+    "Invoke-Expression $cornerFn.Extent.Text",
+    "$formCodeMatch = [regex]::Match($mainAst.Extent.Text, '(?s)\\$hudFormCode = @\"\\r?\\n(.*?)\\r?\\n\"@')",
+    "if (-not $formCodeMatch.Success) { throw 'AiBatteryHudForm code not found' }",
+    "$refs = @([System.Windows.Forms.Form].Assembly.Location, [System.Windows.Forms.Message].Assembly.Location, [System.Drawing.Point].Assembly.Location, [System.ComponentModel.Component].Assembly.Location) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and @('System.dll','mscorlib.dll') -notcontains ([System.IO.Path]::GetFileName($_)) } | Select-Object -Unique",
+    "Add-Type -TypeDefinition $formCodeMatch.Groups[1].Value -ReferencedAssemblies $refs",
+    "$testForm = New-Object AiBatteryHudForm",
+    "$hasWheelEvent = $null -ne $testForm.GetType().GetEvent('HudCtrlWheel')",
+    "$testForm.Dispose()",
+    // Verify scaling math & bounds
+    "$DockWindowHandle = 0",
+    "$script:dockTuiStatusline = $false",
+    "$script:hudDpi = 96",
+    "$script:hudDpiScale = 1.0",
+    "$script:hudDarkText = $false",
+    "$script:hudCodexIconMode = ''",
+    "$script:hudTransparentSurface = $true",
+    "$script:hudContrastBackdrop = $false",
+    "$font = [System.Drawing.Font]::new('Segoe UI', 9)",
+    "$snapshot = @{ results = @(@{ provider = 'codex'; ok = $true; running = $true; percentRemaining = 78; primary = @{ windowMinutes = 300; resetsAt = '2099-01-01T09:34:00Z' }; secondary = @{ windowMinutes = 10080; remainingPercent = 82 } }, @{ provider = 'claude'; ok = $true; running = $false; percentRemaining = 42; primary = @{ windowMinutes = 300; resetsAt = '2099-01-01T10:00:00Z' }; secondary = @{ windowMinutes = 10080; remainingPercent = 65 } }) }",
+    "$texts = ConvertTo-HudTexts $snapshot",
+    "$script:hudUserScale = 1.0; $script:hudScale = 1.0",
+    "$iconW1 = Measure-HorizontalBrandHudWidth $texts $font",
+    "$rail1 = Measure-VerticalRailHudSize $texts",
+    "$card1 = Get-HorizontalDetailCardSize $texts",
+    "$script:hudUserScale = 1.5; $script:hudScale = 1.5",
+    "$iconW15 = Measure-HorizontalBrandHudWidth $texts $font",
+    "$rail15 = Measure-VerticalRailHudSize $texts",
+    "$card15 = Get-HorizontalDetailCardSize $texts",
+    // Verify corner hit-testing
+    "$cNW = Get-HudResizeCorner 2 2 160 34",
+    "$cSE = Get-HudResizeCorner 158 32 160 34",
+    "$cCenter = Get-HudResizeCorner 80 17 160 34",
+    // Verify Codex icon color override
+    "$script:hudDarkText = $false; $script:hudCodexIconMode = ''",
+    "$codexAutoLight = Resolve-HudCodexIconDark",
+    "$script:hudDarkText = $true",
+    "$codexAutoDark = Resolve-HudCodexIconDark",
+    "$script:hudCodexIconMode = 'white'",
+    "$codexOverrideWhite = Resolve-HudCodexIconDark",
+    "$script:hudDarkText = $false; $script:hudCodexIconMode = 'black'",
+    "$codexOverrideBlack = Resolve-HudCodexIconDark",
+    // Verify black text + backdrop in icon HUD paints light backdrop behind percentage (no dark box)
+    "$script:hudUserScale = 1.0; $script:hudScale = 1.0; $script:hudDarkText = $true; $script:hudContrastBackdrop = $true; $script:hudCodexIconMode = ''",
+    "$bmp = [System.Drawing.Bitmap]::new($iconW1, 34)",
+    "$g = [System.Drawing.Graphics]::FromImage($bmp)",
+    "$g.Clear([System.Drawing.Color]::FromArgb(254, 254, 254))",
+    "Draw-HorizontalBrandHud $g $iconW1 34 $texts $font",
+    "$bgSample = $bmp.GetPixel(36, 22)",
+    "$g.Dispose(); $bmp.Dispose()",
+    // Render vertical rail and detail card in both light and dark modes without error
+    "foreach ($dark in @($false, $true)) {",
+    "  $script:hudDarkText = $dark",
+    "  $rb = [System.Drawing.Bitmap]::new($rail15.Width, $rail15.Height)",
+    "  $rg = [System.Drawing.Graphics]::FromImage($rb)",
+    "  Draw-VerticalRailHud $rg $rail15.Width $rail15.Height $texts",
+    "  $rg.Dispose(); $rb.Dispose()",
+    "  $cb = [System.Drawing.Bitmap]::new($card1.Width, $card1.Height)",
+    "  $cg = [System.Drawing.Graphics]::FromImage($cb)",
+    "  Draw-HorizontalDetailCard $cg $card1.Width $card1.Height $texts",
+    "  $cg.Dispose(); $cb.Dispose()",
+    "}",
+    "$font.Dispose()",
+    "@{",
+    "  hasWheelEvent = $hasWheelEvent;",
+    "  clampLow = (Clamp-HudUserScale 0.1);",
+    "  clampHigh = (Clamp-HudUserScale 9.0);",
+    "  iconScaled = ($iconW15 -gt $iconW1);",
+    "  railScaled = ($rail15.Width -gt $rail1.Width -and $rail15.Height -gt $rail1.Height);",
+    "  detailCardUnscaled = ($card15.Width -eq $card1.Width -and $card15.Height -eq $card1.Height);",
+    "  corners = @($cNW, $cSE, ($null -eq $cCenter));",
+    "  codexOverrides = @($codexAutoLight, $codexAutoDark, $codexOverrideWhite, $codexOverrideBlack);",
+    "  lightBackdropBright = ($bgSample.R -gt 200 -and $bgSample.G -gt 200 -and $bgSample.B -gt 200)",
+    "} | ConvertTo-Json -Compress"
+  ].join("\n");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], {
+    encoding: "utf8", timeout: 30000, windowsHide: true
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
+  assert.deepEqual(JSON.parse(result.stdout.replace(/^\uFEFF/, "").trim()), {
+    hasWheelEvent: true,
+    clampLow: 0.5,
+    clampHigh: 3,
+    iconScaled: true,
+    railScaled: true,
+    detailCardUnscaled: true,
+    corners: ["nw", "se", true],
+    codexOverrides: [false, true, false, true],
+    lightBackdropBright: true
+  });
+});

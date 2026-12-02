@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { parseWindowsHudArgs, prefetchInitialJson } from "../lib/hud/launcher.js";
+import { describeWindowsHudOptions, parseWindowsHudArgs, prefetchInitialJson } from "../lib/hud/launcher.js";
 import { buildWindowsAutostartScript } from "../lib/platforms/windows/hud-launcher.js";
 
 function withEnv(overrides, fn) {
@@ -243,4 +243,54 @@ test("Windows rail HUD overrides WM_GETMINMAXINFO and sizes width dynamically to
   assert.match(renderingPs1, /function Measure-VerticalRailHudSize\(\$Texts\)[\s\S]*MeasureText\(\$items\.ResetVal/);
   assert.match(renderingPs1, /\$w = \$maxContentW \+ \(\$m\.PadX \* 2\) \+ \(Scale-HudValue 2\)/);
   assert.match(controlsPs1, /if \(\(\$form\.Width -ne \$desiredWidth\) -or \(\$form\.Height -ne \$desiredHeight\)\)/);
+});
+
+test("parseWindowsHudArgs and autostart support scale, codex-icon, interval, provider, and theme options", () => {
+  const scaled = parseWindowsHudArgs(["rail", "--scale", "1.5", "--codex-icon", "black", "--interval", "5", "--provider", "gemini", "light"]);
+  assert.equal(scaled.scale, 1.5);
+  assert.equal(scaled.codexIcon, "black");
+  assert.equal(scaled.interval, 5);
+  assert.equal(scaled.provider, "antigravity");
+  assert.equal(scaled.filteredArgs[scaled.filteredArgs.indexOf("-Mode") + 1], "rail");
+  assert.equal(scaled.filteredArgs[scaled.filteredArgs.indexOf("-Scale") + 1], "1.5");
+  assert.equal(scaled.filteredArgs[scaled.filteredArgs.indexOf("-CodexIcon") + 1], "black");
+  assert.equal(scaled.filteredArgs[scaled.filteredArgs.indexOf("-Interval") + 1], "5");
+  assert.equal(scaled.filteredArgs[scaled.filteredArgs.indexOf("-Text") + 1], "dark");
+  assert.match(describeWindowsHudOptions(scaled.filteredArgs), /vertical rail panel/);
+  assert.match(describeWindowsHudOptions(scaled.filteredArgs), /scale 150%/);
+  assert.match(describeWindowsHudOptions(scaled.filteredArgs), /codex icon black/);
+  assert.match(describeWindowsHudOptions(scaled.filteredArgs), /black text/);
+
+  assert.equal(parseWindowsHudArgs(["--scale=large"]).scale, 1.25);
+  assert.equal(parseWindowsHudArgs(["--size", "small"]).scale, 0.85);
+  assert.equal(parseWindowsHudArgs(["--size=xl"]).scale, 1.5);
+  assert.equal(parseWindowsHudArgs(["-Scale", "0.75"]).scale, 0.75);
+  assert.equal(parseWindowsHudArgs(["--codex-icon=white"]).codexIcon, "white");
+  assert.equal(parseWindowsHudArgs(["--interval=3"]).interval, 3);
+  assert.equal(parseWindowsHudArgs(["-p", "codex"]).provider, "codex");
+  assert.equal(parseWindowsHudArgs(["--provider=agy"]).provider, "antigravity");
+
+  for (const bad of [
+    ["--scale", "0.1"], ["--scale=4"], ["--scale=huge"], ["--size", "0"],
+    ["--codex-icon", "red"], ["--codex-icon=blue"],
+    ["--interval", "0"], ["--interval=0.5"], ["--interval", "abc"],
+    ["--provider", "invalid"], ["--provider=unknown"]
+  ]) {
+    assert.throws(() => parseWindowsHudArgs(bad), /ai-battery hud --help/, JSON.stringify(bad));
+  }
+
+  const script = buildWindowsAutostartScript({
+    hudSourceDir: "C:\\ai-battery\\hud",
+    batteryCommandBase64: Buffer.from("ai-battery --json --provider antigravity", "utf8").toString("base64"),
+    filteredArgs: scaled.filteredArgs,
+    useWsl: false
+  });
+  const extraMatch = script.match(/\$extraArgs = \[System\.Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\('([^']+)'\)\)/);
+  assert.ok(extraMatch);
+  const decodedExtra = Buffer.from(extraMatch[1], "base64").toString("utf8");
+  assert.match(decodedExtra, /-Mode 'rail'/);
+  assert.match(decodedExtra, /-Scale '1\.5'/);
+  assert.match(decodedExtra, /-CodexIcon 'black'/);
+  assert.match(decodedExtra, /-Interval '5'/);
+  assert.match(decodedExtra, /-Text 'dark'/);
 });
