@@ -208,6 +208,62 @@ test("agy status hook renders the common inline header and caches quota without 
   assert.equal(JSON.parse(cache).percentRemaining, 71);
 });
 
+test("agy header separates parenthetical reasoning effort from model name without stripping non-effort suffixes", t => {
+  const f = fixture(t);
+  const hook = f.run(["capture-antigravity", "--provider", "antigravity", "--usage-row", "--no-color"], payload({
+    model: { id: "Gemini 4 Neon (High)", display_name: "Gemini 4 Neon (High)", effort: "high" }
+  }));
+  assert.equal(hook.status, 0, hook.stderr);
+  assert.equal(hook.stdout.trimEnd().split("\n")[0], "Gemini 4 Neon high · /project/src · feature · 83% context left");
+
+  const prevColumns = process.env.AI_BATTERY_COLUMNS;
+  process.env.AI_BATTERY_COLUMNS = "200";
+  try {
+    const renderHeader = (extra) => claudeHeader({
+      ...payload(),
+      workspace: { current_dir: "/project/src", project_dir: "/project" },
+      git: { branch: "feature" },
+      ...extra
+    }, { style: "plain", leftPadding: 0 });
+
+    assert.equal(
+      renderHeader({ model: { id: "Gemini 4 Neon (High)", display_name: "Gemini 4 Neon (High)" } }),
+      "Gemini 4 Neon high · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ model: { id: "Gemini 4 Neon (High)", display_name: "Gemini 4 Neon (High)", effort: "medium" } }),
+      "Gemini 4 Neon medium · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ model: { id: "Claude Opus 4.6 (Thinking)", display_name: "Claude Opus 4.6 (Thinking)", effort: "high" } }),
+      "Claude Opus 4.6 high · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ model: { id: "Claude Opus 4.6 (Thinking)", display_name: "Claude Opus 4.6 (Thinking)" } }),
+      "Claude Opus 4.6 thinking · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ model: { id: "Gemini 4 Neon (Auto)", display_name: "Gemini 4 Neon (Auto)", effort: "auto" } }),
+      "Gemini 4 Neon auto · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ model: { id: "Gemini 3 Flash (Preview) (Medium)", display_name: "Gemini 3 Flash (Preview) (Medium)", effort: "medium" } }),
+      "Gemini 3 Flash (Preview) medium · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ product: undefined, model: { id: "claude-opus-5[1m]", display_name: "Opus 5 (1M context)" } }),
+      "Opus 5 (1M context) · /project/src · feature · 83% context left"
+    );
+    assert.equal(
+      renderHeader({ product: undefined, model: { id: "claude-opus-5[1m]", display_name: "Opus 5 (1M context)" }, effort: "xhigh" }),
+      "Opus 5 (1M context) xhigh · /project/src · feature · 83% context left"
+    );
+  } finally {
+    if (prevColumns === undefined) delete process.env.AI_BATTERY_COLUMNS;
+    else process.env.AI_BATTERY_COLUMNS = prevColumns;
+  }
+});
+
 test("provider order persists, rejects bad values and drives capture, JSON and desktop artwork", t => {
   const f = fixture(t);
   const order = ["antigravity", "claude", "codex"];
