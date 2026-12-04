@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-[설치·시작](#설치시작) · [터미널 표시](#터미널-표시) · [운영체제별 UI](#운영체제별-ui) · [HUD](#hud) · [다중 계정 관리](#다중-계정-관리) · [표시 설정](#표시-설정) · [설정 복원](#설정-복원)
+[설치·시작](#설치시작) · [터미널 표시](#터미널-표시) · [운영체제별 UI](#운영체제별-ui) · [HUD](#hud) · [다중 계정 관리](#다중-계정-관리) · [표시 설정](#표시-설정) · [설정 복원·삭제](#설정-복원--삭제)
 
 [한국어](README.md) · [English](docs/i18n/en/) · [日本語](docs/i18n/ja/) · [Español](docs/i18n/es/)
 
@@ -185,17 +185,18 @@ ai-battery setup
 
 새 세션에서 적용됩니다. 실행 중인 HUD도 다시 시작하세요. 로그인 자동 실행을 사용 중이면 `ai-battery hud autostart on`으로 등록 경로를 갱신합니다.
 
-## 설정 복원
+## 설정 복원 · 삭제
 
 ```bash
 ai-battery reset
 ```
 
-AI Battery가 추가한 연동을 복원하고 전용 캐시를 정리합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset split`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
+AI Battery가 추가한 연동을 복원하고 임시 캐시를 정리합니다. 잠깐 설정을 초기화하거나 재설정할 때 저장된 계정이 날아가지 않도록 **다중 계정 저장소(백업)는 유지**합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset split`, `reset acc`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
 
-패키지까지 삭제하려면 복원이 완료된 뒤 실행하세요.
+패키지까지 완전히 삭제할 때는 먼저 `ai-battery uninstall`을 실행하세요. **마지막으로 사용 중이던 `agy` 로그인 1개는 그대로 유지(바닐라 `agy` 상태)**하면서, 저장된 다중 계정 볼트·백업·암호화 키와 캐시를 모두 깨끗하게 정리합니다.
 
 ```bash
+ai-battery uninstall
 npm uninstall -g ai-battery
 ```
 

@@ -490,3 +490,132 @@ test("multi-account antigravity isolates canonical cache from untagged legacy ca
   assert.equal(accOne.fiveHour.remainingPercent, 50);
   assert.equal(accOne.weekly.remainingPercent, 0);
 });
+
+test("acc remove purges target snapshots, matching backups, caches, and empty vault while preserving live login", (t) => {
+  const f = makeFixture(t);
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    dataDir: () => f.dataDir,
+    stateDir: () => f.stateDir,
+    usageStateDir: () => f.stateDir,
+    platform: "linux",
+    env: f.env,
+    keyringAdapter: f.keyringAdapter
+  });
+  const vaultRoot = path.join(f.dataDir, "accounts", "antigravity");
+  const backupsDir = path.join(vaultRoot, "backups");
+
+  f.writeToken(makeCredential({ email: "one@example.com", sub: "sub-1", refreshToken: "rt-1" }));
+  const a1 = service.addCurrentAccount({ alias: "one" }).account;
+  f.writeToken(makeCredential({ email: "two@example.com", sub: "sub-2", refreshToken: "rt-2" }));
+  const a2 = service.addCurrentAccount({ alias: "two" }).account;
+
+  // Switch back and forth to generate rollback backups for both accounts in backups/
+  service.switchAccount("one", { reload: false });
+  service.switchAccount("two", { reload: false });
+  assert.ok(fs.existsSync(backupsDir));
+  const backupsBefore = fs.readdirSync(backupsDir).filter(n => n.endsWith(".enc"));
+  assert.ok(backupsBefore.length >= 2);
+
+  // Create per-account canonical usage cache for account 1
+  fs.mkdirSync(f.stateDir, { recursive: true });
+  const cache1 = path.join(f.stateDir, `antigravity-account-usage-${a1.id}.json`);
+  fs.writeFileSync(cache1, JSON.stringify({ provider: "antigravity" }));
+
+  // Remove account 1: removes its snapshot, backups, and cache while keeping account 2 intact
+  service.removeAccount("one");
+  assert.equal(fs.existsSync(path.join(vaultRoot, "snapshots", `${a1.id}.enc`)), false);
+  assert.equal(fs.existsSync(cache1), false);
+  assert.equal(fs.existsSync(path.join(vaultRoot, "snapshots", `${a2.id}.enc`)), true);
+  // Remaining backups must belong only to account 2
+  const backupsAfterFirst = fs.existsSync(backupsDir) ? fs.readdirSync(backupsDir).filter(n => n.endsWith(".enc")) : [];
+  assert.ok(backupsAfterFirst.length < backupsBefore.length);
+
+  // Remove last remaining account (account 2): purges empty vault & key, yet preserves live agy login token
+  service.removeAccount("two");
+  assert.equal(fs.existsSync(vaultRoot), false);
+  assert.equal(fs.existsSync(path.join(f.dataDir, "accounts")), false);
+  assert.equal(fs.existsSync(f.tokenFile), true);
+  assert.equal(parseAgyCredential(fs.readFileSync(f.tokenFile)).email, "two@example.com");
+});
+
+test("reset preserves multi-account vault backup while cleaning caches; uninstall keeps active login and purges vault", (t) => {
+  const f = makeFixture(t);
+  const vaultRoot = path.join(f.dataDir, "accounts", "antigravity");
+
+  f.writeToken(makeCredential({ email: "one@example.com", sub: "sub-1", refreshToken: "rt-1" }));
+  assert.equal(f.runCli(["acc", "add", "one", "--json"]).status, 0);
+  f.writeToken(makeCredential({ email: "two@example.com", sub: "sub-2", refreshToken: "rt-2" }));
+  assert.equal(f.runCli(["acc", "add", "two", "--json"]).status, 0);
+
+  // Capture statusline to create per-account canonical usage cache
+  assert.equal(f.runCli(["capture-antigravity", "--silent"], {
+    session_id: "s-two",
+    model: { id: "gemini-pro" },
+    quota: { "gemini-5h": { remaining_fraction: 0.8, reset_in_seconds: 3600 } }
+  }).status, 0);
+
+  const perAccountBefore = fs.readdirSync(f.stateDir).filter(n => /^antigravity-account-usage-/.test(n));
+  assert.equal(perAccountBefore.length, 1);
+
+  // 1) `ai-battery reset acc` cleans per-account caches & sessions, but preserves multi-account vault backup
+  const reset = f.runCli(["reset", "acc", "--json"]);
+  assert.equal(reset.status, 0, reset.stderr + reset.stdout);
+  const resetReport = JSON.parse(reset.stdout);
+  assert.equal(resetReport.results.accounts.vaultPreserved, true);
+  assert.equal(resetReport.results.accounts.accountCount, 2);
+  assert.equal(fs.existsSync(vaultRoot), true);
+  const perAccountAfterReset = fs.readdirSync(f.stateDir).filter(n => /^antigravity-account-usage-/.test(n));
+  assert.equal(perAccountAfterReset.length, 0);
+
+  // Simulate live token accidentally missing before uninstall; active account ("two") must be restored so uninstall never logs user out
+  fs.rmSync(f.tokenFile, { force: true });
+
+  // 2) `ai-battery uninstall acc` restores active login if missing, purges vault & empty accounts dir completely
+  const uninstall = f.runCli(["uninstall", "acc", "--json"]);
+  assert.equal(uninstall.status, 0, uninstall.stderr + uninstall.stdout);
+  const uninstallReport = JSON.parse(uninstall.stdout);
+  assert.equal(uninstallReport.results.accounts.purged, true);
+  assert.equal(uninstallReport.results.accounts.activeLoginRestored, true);
+  assert.equal(fs.existsSync(vaultRoot), false);
+  assert.equal(fs.existsSync(path.join(f.dataDir, "accounts")), false);
+  assert.equal(fs.existsSync(f.tokenFile), true);
+  assert.equal(parseAgyCredential(fs.readFileSync(f.tokenFile)).email, "two@example.com");
+});
+
+test("uninstall on Windows/macOS with OS keyring cleans redundant plaintext token file and keeps keyring login intact", (t) => {
+  const f = makeFixture(t);
+  let keyringSecret = null;
+  const keyringAdapter = {
+    available: () => true,
+    read: () => (keyringSecret ? { ok: true, value: keyringSecret } : { ok: false, notFound: true }),
+    write: (secret) => { keyringSecret = String(secret); return { ok: true }; },
+    delete: () => { keyringSecret = null; return { ok: true }; }
+  };
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    dataDir: () => f.dataDir,
+    stateDir: () => f.stateDir,
+    usageStateDir: () => f.stateDir,
+    platform: "win32",
+    env: f.env,
+    keyringAdapter
+  });
+
+  keyringSecret = makeCredential({ email: "active@example.com", sub: "sub-win", refreshToken: "rt-win" });
+  service.addCurrentAccount({ alias: "main" });
+  keyringSecret = makeCredential({ email: "other@example.com", sub: "sub-other", refreshToken: "rt-other" });
+  service.addCurrentAccount({ alias: "other" });
+  service.switchAccount("main", { reload: false });
+
+  // switchAccount wrote both keyring and fallback file
+  assert.equal(fs.existsSync(f.tokenFile), true);
+  assert.ok(keyringSecret);
+
+  const res = service.resetAccounts({ purgeVault: true, finalizeActiveLogin: true });
+  assert.equal(res.purged, true);
+  assert.equal(res.redundantTokenFileRemoved, true);
+  assert.equal(fs.existsSync(f.tokenFile), false);
+  assert.equal(fs.existsSync(path.join(f.dataDir, "accounts")), false);
+  assert.equal(parseAgyCredential(Buffer.from(keyringSecret, "utf8")).email, "active@example.com");
+});
