@@ -86,7 +86,8 @@ for (const language of ["en", "ko"]) {
     const reset = f.run(["reset", "claude"]);
     assert.equal(reset.status, 0, reset.stderr);
     assert.match(reset.stdout, language === "ko" ? /Claude\n  statusLine: 제거됨/ : /Claude\n  statusLine: removed/);
-    assert.ok(reset.stdout.includes(language === "ko" ? "복원 완료. npm 패키지는 유지됩니다." : "Settings restored. npm package unchanged."));
+    assert.ok(reset.stdout.includes(language === "ko" ? "복원 완료." : "Settings restored."));
+    assert.doesNotMatch(reset.stdout, /npm uninstall/);
     assert.doesNotMatch(reset.stdout, /Exit this Codex|이 Codex 세션/);
     assert.equal(fs.existsSync(path.join(f.home, ".claude", "settings.json")), false);
   });

@@ -376,7 +376,7 @@ test("foreign recovery metadata aborts integration changes", (t) => {
   const f = fixture(t);
   const foreign = f.write(path.join(f.state, "config.json"), '{"mySetting":"keep"}');
   const shell = f.write(path.join(f.home, ".bashrc"), "keep shell\n");
-  const result = f.run(["uninstall", "codex", "claude", "--json"]);
+  const result = f.run(["reset", "codex", "claude", "--json"]);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /ownership could not be verified/);
   assert.equal(fs.readFileSync(foreign, "utf8"), '{"mySetting":"keep"}');
@@ -414,7 +414,7 @@ function installedFixture(t, local = false) {
   return { ...f, root, prefix, keep, hudLog, run };
 }
 
-for (const args of [["reset"], ["reset", "all"], ["reset", "settings"], ["reset", "config"], ["uninstall"], ["teardown"]]) {
+for (const args of [["reset"], ["reset", "all"]]) {
   test(`${args.join(" ")} restores settings and cleans owned state while retaining npm packages`, (t) => {
     const f = installedFixture(t);
     const retained = f.write(path.join(f.home, "custom-integration"), "keep custom file");
@@ -439,8 +439,8 @@ for (const args of [["reset"], ["reset", "all"], ["reset", "settings"], ["reset"
     if (args[0] === "reset") {
       const again = f.run(args);
       assert.equal(again.status, 0, again.stderr);
-      assert.match(again.stdout, /npm package.*unchanged/);
-      assert.match(again.stdout, /npm uninstall -g ai-battery/);
+      assert.match(again.stdout, /Settings restored\./);
+      assert.doesNotMatch(again.stdout, /npm uninstall/);
     }
   });
 }
@@ -453,7 +453,7 @@ test("reset never changes a local npm project or its lockfile", (t) => {
 });
 
 test("HUD targets are parsed as reset targets rather than the HUD start command", (t) => {
-  for (const args of [["reset", "hud"], ["reset", "settings", "hud"], ["reset", "config", "hud"], ["uninstall", "hud"], ["teardown", "hud"]]) {
+  for (const args of [["reset", "hud"]]) {
     const f = installedFixture(t);
     // Exercise the stub HUD on Linux without requiring a Windows desktop.
     if (process.platform === "linux") f.env.WSL_DISTRO_NAME = "ai-battery-test";
@@ -515,7 +515,7 @@ test("custom tmux files are restored even without the original environment overr
   f.env.AI_BATTERY_TMUX_CONF = file;
   assert.equal(f.run(["setup", "tmux", "--json"]).status, 0);
   delete f.env.AI_BATTERY_TMUX_CONF;
-  const result = f.run(["uninstall", "tmux", "--json"]);
+  const result = f.run(["reset", "tmux", "--json"]);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(fs.readFileSync(file, "utf8"), 'set -g mouse on');
 });
@@ -529,7 +529,7 @@ test("custom shell files are restored from recovery metadata without the old ove
   f.write(path.join(f.state, "config.json"), JSON.stringify({ ...config, integrationFiles: {
     [file]: { beforeText: "original without newline", installedText: installed, block, target: fs.realpathSync(file) }
   } }));
-  const result = f.run(["uninstall", "codex", "--json"]);
+  const result = f.run(["reset", "codex", "--json"]);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(fs.readFileSync(file, "utf8"), "original without newline");
 });

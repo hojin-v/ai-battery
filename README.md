@@ -191,14 +191,16 @@ ai-battery setup
 ai-battery reset
 ```
 
-AI Battery가 추가한 연동을 복원하고 임시 캐시를 정리합니다. 잠깐 설정을 초기화하거나 재설정할 때 저장된 계정이 날아가지 않도록 **다중 계정 저장소(백업)는 유지**합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset split`, `reset acc`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
+AI Battery가 추가한 연동을 복원하고 임시 캐시를 정리합니다. 잠깐 설정을 초기화하거나 재설정할 때 저장된 계정이 날아가지 않도록 **다중 계정 저장소(백업)는 유지**합니다. 일부만 해제하려면 `reset claude`, `reset gemini`, `reset codex`, `reset hud`, `reset tmux`, `reset split`처럼 대상을 지정합니다. 사용자가 수정한 설정과 관련 없는 파일은 보존합니다.
 
-패키지까지 완전히 삭제할 때는 먼저 `ai-battery uninstall`을 실행하세요. **마지막으로 사용 중이던 `agy` 로그인 1개는 그대로 유지(바닐라 `agy` 상태)**하면서, 저장된 다중 계정 볼트·백업·암호화 키와 캐시를 모두 깨끗하게 정리합니다.
+패키지까지 완전히 삭제할 때는 먼저 `ai-battery reset --force`를 실행하세요. **마지막으로 사용 중이던 `agy` 로그인 1개는 그대로 유지(바닐라 `agy` 상태)**하면서, 저장된 다중 계정 볼트·백업·암호화 키와 캐시를 모두 깨끗하게 정리합니다.
 
 ```bash
-ai-battery uninstall
+ai-battery reset --force
 npm uninstall -g ai-battery
 ```
+
+이미 `npm uninstall -g ai-battery`를 먼저 실행한 경우에는 `npx ai-battery reset --force`로 남아 있는 연동 설정과 저장소를 언제든 정리할 수 있습니다.
 
 각 TUI·HUD는 갱신 시 같은 최신 수신 사용량을 사용하며, Windows·WSL도 사용량 데이터를 공유합니다. HUD의 기본 갱신 간격은 2초입니다. Codex는 로그의 사용량 이벤트 시각, Claude·Gemini는 전달받은 hook 정보를 기준으로 합니다. 첫 수신 전이나 리셋 후 새 데이터가 없으면 `--%`로 표시됩니다. 도구가 새 정보를 보내기 전에는 공식 사용량 화면보다 갱신이 늦을 수 있습니다.
 

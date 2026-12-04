@@ -539,8 +539,17 @@ test("acc remove purges target snapshots, matching backups, caches, and empty va
   assert.equal(parseAgyCredential(fs.readFileSync(f.tokenFile)).email, "two@example.com");
 });
 
-test("reset preserves multi-account vault backup while cleaning caches; uninstall keeps active login and purges vault", (t) => {
+test("reset preserves multi-account vault backup while cleaning caches; reset --force keeps active login and purges vault", (t) => {
   const f = makeFixture(t);
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    dataDir: () => f.dataDir,
+    stateDir: () => f.stateDir,
+    usageStateDir: () => f.stateDir,
+    platform: "linux",
+    env: f.env,
+    keyringAdapter: f.keyringAdapter
+  });
   const vaultRoot = path.join(f.dataDir, "accounts", "antigravity");
 
   f.writeToken(makeCredential({ email: "one@example.com", sub: "sub-1", refreshToken: "rt-1" }));
@@ -558,25 +567,26 @@ test("reset preserves multi-account vault backup while cleaning caches; uninstal
   const perAccountBefore = fs.readdirSync(f.stateDir).filter(n => /^antigravity-account-usage-/.test(n));
   assert.equal(perAccountBefore.length, 1);
 
-  // 1) `ai-battery reset acc` cleans per-account caches & sessions, but preserves multi-account vault backup
-  const reset = f.runCli(["reset", "acc", "--json"]);
-  assert.equal(reset.status, 0, reset.stderr + reset.stdout);
-  const resetReport = JSON.parse(reset.stdout);
-  assert.equal(resetReport.results.accounts.vaultPreserved, true);
-  assert.equal(resetReport.results.accounts.accountCount, 2);
+  // `ai-battery reset acc` and `ai-battery uninstall` are removed as redundant commands
+  assert.equal(f.runCli(["reset", "acc"]).status, 1);
+  assert.equal(f.runCli(["uninstall"]).status, 1);
+
+  // 1) Default reset (`purgeVault: false`) cleans per-account caches & sessions, but preserves multi-account vault backup
+  const reset = service.resetAccounts({ purgeVault: false, finalizeActiveLogin: false });
+  assert.equal(reset.vaultPreserved, true);
+  assert.equal(reset.accountCount, 2);
   assert.equal(fs.existsSync(vaultRoot), true);
   const perAccountAfterReset = fs.readdirSync(f.stateDir).filter(n => /^antigravity-account-usage-/.test(n));
   assert.equal(perAccountAfterReset.length, 0);
 
-  // Simulate live token accidentally missing before uninstall; active account ("two") must be restored so uninstall never logs user out
+  // Simulate live token accidentally missing before `reset --force`; active account ("two") must be restored so reset never logs user out
   fs.rmSync(f.tokenFile, { force: true });
+  f.keyringAdapter.delete();
 
-  // 2) `ai-battery uninstall acc` restores active login if missing, purges vault & empty accounts dir completely
-  const uninstall = f.runCli(["uninstall", "acc", "--json"]);
-  assert.equal(uninstall.status, 0, uninstall.stderr + uninstall.stdout);
-  const uninstallReport = JSON.parse(uninstall.stdout);
-  assert.equal(uninstallReport.results.accounts.purged, true);
-  assert.equal(uninstallReport.results.accounts.activeLoginRestored, true);
+  // 2) Full purge (`reset --force`) restores active login if missing, purges vault & empty accounts dir completely
+  const purged = service.resetAccounts({ purgeVault: true, finalizeActiveLogin: true });
+  assert.equal(purged.purged, true);
+  assert.equal(purged.activeLoginRestored, true);
   assert.equal(fs.existsSync(vaultRoot), false);
   assert.equal(fs.existsSync(path.join(f.dataDir, "accounts")), false);
   assert.equal(fs.existsSync(f.tokenFile), true);

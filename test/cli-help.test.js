@@ -104,11 +104,10 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
   test(`${language} command help covers detailed options without running commands`, (t) => {
     const f = fixture(t, { LANGUAGE: language });
     for (const [command, detail] of [
-      ["--watch", "--bar-width"], ["setup", "--wrap-codex"], ["reset", "npm uninstall -g ai-battery"],
+      ["--watch", "--bar-width"], ["setup", "--wrap-codex"], ["reset", "--force"],
       ["split", "manual"], ["bar", "--interval"],
       ["doctor", "--json"], ["hud", "autostart"], ["on", "codex|claude|gemini|all"], ["off", "codex|claude|gemini|all"],
-      ["capture-claude", "--no-header"], ["teardown", "npm uninstall -g ai-battery"],
-      ["uninstall", "npm uninstall -g ai-battery"], ["install-claude-statusline", "--force"],
+      ["capture-claude", "--no-header"], ["install-claude-statusline", "--force"],
       ["uninstall-claude-statusline", "uninstall-claude-statusline"]
     ]) {
       const result = f.run([command, "--help"]);
@@ -118,6 +117,7 @@ for (const [language, marker] of [["ko", "사용법:"], ["en", "Usage:"]]) {
       assert.equal(result.stderr, "");
       if (command === "reset") {
         assert.match(result.stdout, /ai-battery reset \[codex\|claude\|gemini\|hud\|tmux\|split\|all\]/);
+        assert.doesNotMatch(result.stdout, /npm uninstall|teardown|reset settings|reset config|ai-battery uninstall/);
       }
       if (command === "setup") {
         assert.match(result.stdout, /setup \[codex\|claude\|gemini\|tmux\|split\|all\]/);

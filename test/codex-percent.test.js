@@ -2478,7 +2478,7 @@ test("setup codex configures Codex built-in status_line and uninstall restores i
   assert.match(configuredToml, /"branch-changes", "context-remaining"/);
   assert.equal(fs.readFileSync(resumeSession, "utf8"), resumeSessionText);
 
-  const uninstall = spawnNode([CLI_PATH, "uninstall", "codex", "--json"], {
+  const uninstall = spawnNode([CLI_PATH, "reset", "codex", "--json"], {
     encoding: "utf8",
     env,
     timeout: 5000
@@ -2678,7 +2678,7 @@ test("uninstall keeps the Codex recovery backup when a managed status key was ed
   });
   fs.writeFileSync(configToml, '[tui]\nstatus_line = ["context-remaining"]\nstatus_line_use_colors = false\n');
 
-  const removed = spawnNode([CLI_PATH, "uninstall", "codex", "--json"], {
+  const removed = spawnNode([CLI_PATH, "reset", "codex", "--json"], {
     encoding: "utf8",
     env,
     timeout: 5000
@@ -3050,7 +3050,7 @@ test("Claude uninstall keeps a recovery backup when the managed statusLine was e
   edited.statusLine.refreshInterval = 59;
   fs.writeFileSync(settingsPath, `${JSON.stringify(edited, null, 2)}\n`);
 
-  const removed = spawnNode([CLI_PATH, "uninstall", "claude", "--json"], {
+  const removed = spawnNode([CLI_PATH, "reset", "claude", "--json"], {
     encoding: "utf8",
     env,
     timeout: 5000
@@ -3161,7 +3161,7 @@ test("uninstall reports failure and touches no user settings when recovery metad
   }, null, 2)}\n`;
   fs.writeFileSync(claudeSettings, managedClaudeSettings);
 
-  const result = spawnNode([CLI_PATH, "uninstall", "codex", "claude", "--json"], {
+  const result = spawnNode([CLI_PATH, "reset", "codex", "claude", "--json"], {
     encoding: "utf8",
     env: {
       ...process.env,
