@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-[설치·시작](#설치시작) · [터미널 표시](#터미널-표시) · [운영체제별 UI](#운영체제별-ui) · [HUD](#hud) · [표시 설정](#표시-설정) · [설정 복원](#설정-복원)
+[설치·시작](#설치시작) · [터미널 표시](#터미널-표시) · [운영체제별 UI](#운영체제별-ui) · [HUD](#hud) · [다중 계정 관리](#다중-계정-관리) · [표시 설정](#표시-설정) · [설정 복원](#설정-복원)
 
 [한국어](README.md) · [English](docs/i18n/en/) · [日本語](docs/i18n/ja/) · [Español](docs/i18n/es/)
 
@@ -111,6 +111,31 @@ macOS·Linux는 Codex·Claude·Gemini 로고와 잔량을 패널에 표시하고
 | Windows 밝은·어두운 작업 표시줄 | `ai-battery hud light` · `ai-battery hud dark` |
 
 Linux에서 패널 구성 요소가 없다면 `sudo apt install gjs gir1.2-dbusmenu-glib-0.4`로 설치하세요. GNOME 표시 확장을 처음 설치한 뒤에는 로그아웃·로그인이 필요할 수 있습니다.
+
+## 다중 계정 관리
+
+> 현재 다중 계정 관리는 **Gemini (`agy`)만 지원**합니다. Codex와 Claude 다중 계정은 아직 지원하지 않습니다.
+
+여러 Gemini (`agy`) 계정을 로컬 암호화 저장소(`AES-256-GCM`)에 보관하고, 터미널이나 HUD에서 사용량을 비교하며 바로 전환할 수 있습니다.
+
+```bash
+ai-battery acc                       # 계정 목록·전환·순서 이동 TUI (↑↓ 선택 · ←→ 순서 · Enter 전환 · r 새로고침)
+ai-battery acc add [별칭]            # 현재 로그인된 agy 계정 저장
+ai-battery acc add --login [별칭]    # 새 agy 계정 로그인 후 자동 저장
+ai-battery acc use 1                 # 번호·별칭·이메일·best·next·- 로 계정 전환
+```
+
+실행 중인 `agy` 대화 안에서 `!ai-battery acc use 2` 또는 `!ai-battery acc use best`를 실행하면 계정을 바꾼 뒤 현재 대화를 `--resume`으로 자동 이어갑니다(`ai-battery setup`으로 `agy` 래퍼가 적용된 세션 기준). 데스크톱 HUD의 Gemini 행에서도 계정을 펼쳐 **전환 · + 계정 추가 · ↻ 새로고침**을 바로 실행할 수 있습니다.
+
+| 작업 | 명령 |
+| --- | --- |
+| 인터랙티브 계정 선택·순서 조정 | `ai-battery acc` |
+| 계정 목록·잔량 표 출력 | `ai-battery acc list` |
+| 모델 그룹별 사용량 상세 확인 | `ai-battery acc usage` |
+| 현재 로그인 계정 저장 / 새 로그인 추가 | `ai-battery acc add [별칭]` · `ai-battery acc add --login [별칭]` |
+| 계정 전환 (번호·별칭·최다 잔량·다음·이전) | `ai-battery acc use <번호\|별칭\|이메일\|best\|next\|->` |
+| 전체 또는 특정 계정 사용량 새로고침 | `ai-battery acc refresh [--all]` |
+| 별칭 변경·제거 / 목록 순서 변경 / 삭제 | `ai-battery acc rename <계정> <별칭\|--clear>` · `ai-battery acc move <계정> <up\|down\|번호>` · `ai-battery acc remove <계정>` |
 
 ## 표시 설정
 

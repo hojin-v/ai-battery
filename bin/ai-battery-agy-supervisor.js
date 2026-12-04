@@ -6,6 +6,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createAgySessionIpc } from "../lib/accounts/session-ipc.js";
+import { cliLanguage } from "../lib/core/cli-help.js";
+import { errorText } from "../lib/core/cli-messages.js";
 
 function userHome() {
   const envHome = String(process.env.HOME || "").trim();
@@ -116,9 +118,11 @@ export async function runSupervisor(argv = process.argv.slice(2)) {
 
       const latest = ipc.readSession(sessionId);
       const conversationId = req.conversationId || latest?.conversationId || null;
-      const label = req.alias || req.accountId || "next account";
+      const label = req.alias || req.accountId || (cliLanguage() === "ko" ? "다음 계정" : "next account");
       if (process.stderr.isTTY) {
-        process.stderr.write(`\n↻ Switched agy account to ${label} — resuming session...\n`);
+        process.stderr.write(cliLanguage() === "ko"
+          ? `\n↻ agy 계정을 전환했습니다: ${label} — 세션을 이어서 실행합니다...\n`
+          : `\n↻ Switched agy account to ${label} — resuming session...\n`);
       }
       currentArgs = buildResumeArgs(initialArgs, conversationId);
     }
@@ -145,7 +149,7 @@ function sameScriptPath(left, right) {
 
 if (process.argv[1] && sameScriptPath(process.argv[1], fileURLToPath(import.meta.url))) {
   runSupervisor().catch((error) => {
-    console.error(`ai-battery-agy-supervisor: ${error.message}`);
+    console.error(`ai-battery-agy-supervisor: ${errorText(error)}`);
     process.exit(1);
   });
 }

@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cliLanguage, helpText } from "../lib/core/cli-help.js";
+import { errorText } from "../lib/core/cli-messages.js";
 import { createMacHudPlatform } from "../lib/platforms/macos/hud.js";
 import { detectSystemUiLocale } from "../lib/platforms/ui-language.js";
 
@@ -267,4 +268,33 @@ test("ai-battery lang persists manual ko/en/auto language across CLI and JSON sn
   const setAuto = f.run(["lang", "auto", "--json"]);
   assert.equal(setAuto.status, 0, setAuto.stderr);
   assert.equal(JSON.parse(setAuto.stdout).language, "auto");
+});
+
+test("account error messages localize to Korean when language is ko", (t) => {
+  const koEnv = { LANGUAGE: "ko", LC_ALL: "", LC_MESSAGES: "", LANG: "ko_KR.UTF-8" };
+  const enEnv = { LANGUAGE: "en", LC_ALL: "", LC_MESSAGES: "", LANG: "en_US.UTF-8" };
+  const noLive = "No active agy login found. Sign in with `agy` first or run `ai-battery acc add --login`.";
+  assert.equal(
+    errorText(new Error(noLive), koEnv),
+    "현재 로그인된 agy 계정이 없습니다. 먼저 `agy`로 로그인하거나 `ai-battery acc add --login`을 실행하세요."
+  );
+  assert.equal(errorText(new Error(noLive), enEnv), noLive);
+  assert.equal(
+    errorText(new Error('Account not found: "work"'), koEnv),
+    '계정을 찾을 수 없습니다: "work"'
+  );
+  assert.equal(
+    errorText(new Error('Alias "main" is already used by main (a@example.com)'), koEnv),
+    '별칭 "main"은(는) 이미 main (a@example.com)에서 사용 중입니다.'
+  );
+  assert.equal(
+    errorText(new Error("Login did not complete; restored previous account."), koEnv),
+    "로그인이 완료되지 않아 이전 계정을 복원했습니다."
+  );
+
+  const f = fixture(t, { LANG: "ko_KR.UTF-8", LANGUAGE: "ko" });
+  const res = f.run(["acc", "add"]);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /현재 로그인된 agy 계정이 없습니다/);
+  assert.match(res.stderr, /ai-battery acc add --login/);
 });

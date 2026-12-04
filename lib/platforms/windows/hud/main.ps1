@@ -1574,6 +1574,11 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
     } else {
       "Opening sign-in window... Please wait a moment."
     }
+    $closePrompt = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) {
+      Get-HudUiText "Press Enter to close..." "닫으려면 Enter 키를 누르세요..."
+    } else {
+      "Press Enter to close..."
+    }
     $proc = $null
     try {
       if ($UseWsl) {
@@ -1583,7 +1588,7 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
           "_rc=`$?",
           "echo ''",
           "if [ `$_rc -ne 0 ]; then",
-          "  read -r -p 'Press Enter to close...' _",
+          "  read -r -p '$($closePrompt -replace "'", "'\''")' _",
           "else",
           "  sleep 1.5",
           "fi"
@@ -1598,7 +1603,7 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
           "`$rc = `$LASTEXITCODE",
           "Write-Host ''",
           "if (`$rc -ne 0) {",
-          "  Read-Host 'Press Enter to close' | Out-Null",
+          "  Read-Host '$($closePrompt -replace "'", "''")' | Out-Null",
           "} else {",
           "  Start-Sleep -Milliseconds 1500",
           "}"
