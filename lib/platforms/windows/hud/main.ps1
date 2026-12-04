@@ -36,11 +36,37 @@ Add-Type -AssemblyName System.Drawing
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 if ($env:AI_BATTERY_HUD_DEBUG_LOG) { Add-Content $env:AI_BATTERY_HUD_DEBUG_LOG "boot dock=$DockWindowHandle placement=$DockPlacement once=$Once mode=$Mode scale=$Scale codexIcon=$CodexIcon" }
 
+function Get-HudConfiguredLanguage {
+  if (-not [string]::IsNullOrWhiteSpace($env:AI_BATTERY_LANG)) {
+    $envLang = ([string]$env:AI_BATTERY_LANG).Trim().ToLowerInvariant()
+    if ($envLang -eq "ko" -or $envLang -eq "en") { return $envLang }
+  }
+  $dirs = @()
+  if ($env:AI_BATTERY_SHARED_USAGE_STATE_DIR) { $dirs += $env:AI_BATTERY_SHARED_USAGE_STATE_DIR }
+  if ($env:AI_BATTERY_WINDOWS_STATE_DIR) { $dirs += $env:AI_BATTERY_WINDOWS_STATE_DIR }
+  if ($env:AI_BATTERY_STATE_DIR) { $dirs += $env:AI_BATTERY_STATE_DIR }
+  if ($env:USERPROFILE) { $dirs += (Join-Path $env:USERPROFILE ".local\state\ai-battery") }
+  foreach ($dir in ($dirs | Select-Object -Unique)) {
+    try {
+      $cfgPath = Join-Path $dir "display-config.json"
+      if (Test-Path -LiteralPath $cfgPath) {
+        $parsed = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lang = ([string]$parsed.language).Trim().ToLowerInvariant()
+        if ($lang -eq "ko" -or $lang -eq "en") { return $lang }
+        if ($lang -eq "auto") { return $null }
+      }
+    } catch { }
+  }
+  return $null
+}
+
 function Get-HudUiLanguage {
   $candidates = @()
   if (-not [string]::IsNullOrWhiteSpace($env:LANGUAGE)) {
     $candidates += ($env:LANGUAGE -split ":")
   } else {
+    $configured = Get-HudConfiguredLanguage
+    if ($configured) { return $configured }
     foreach ($val in @($env:LC_ALL, $env:LC_MESSAGES, $env:LANG)) {
       if (-not [string]::IsNullOrWhiteSpace($val)) { $candidates += $val }
     }
@@ -1528,6 +1554,116 @@ function Show-HitForm {
 $script:detailPopupForm = $null
 $script:detailPopupOpenedAt = [datetime]::MinValue
 $script:detailPopupReadyForOutsideClick = $false
+$script:expandedAccountProvider = $null
+$script:detailPopupHitAreas = @()
+
+function Get-BatteryBaseCommand {
+  $cmd = [string]$BatteryCommand
+  $idx = $cmd.IndexOf(" --json")
+  if ($idx -gt 0) { return $cmd.Substring(0, $idx).Trim() }
+  return $cmd.Trim()
+}
+
+function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]$TargetId = "") {
+  $baseCmd = Get-BatteryBaseCommand
+  $prov = if ($ProviderName) { $ProviderName } else { "gemini" }
+  if ($Action -eq "add") {
+    $loginCmd = "$baseCmd acc add --login --provider $prov"
+    $waitLine = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) {
+      Get-HudUiText "Opening sign-in window... Please wait a moment." "로그인 창을 여는 중입니다. 잠시만 기다려 주세요..."
+    } else {
+      "Opening sign-in window... Please wait a moment."
+    }
+    $proc = $null
+    try {
+      if ($UseWsl) {
+        $bashScript = @(
+          "printf '%s\n' '$($waitLine -replace "'", "'\''")'",
+          $loginCmd,
+          "_rc=`$?",
+          "echo ''",
+          "if [ `$_rc -ne 0 ]; then",
+          "  read -r -p 'Press Enter to close...' _",
+          "else",
+          "  sleep 1.5",
+          "fi"
+        ) -join "`n"
+        $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($bashScript))
+        $wslCmd = "-e bash -lc `"umask 077; tmp=/tmp/ai-battery-login-`$`$.sh; printf %s $b64 | base64 -d > `$tmp && bash `$tmp; rc=`$?; rm -f `$tmp; exit `$rc`""
+        $proc = Start-Process -FilePath "wsl.exe" -ArgumentList $wslCmd -PassThru
+      } else {
+        $psScript = @(
+          "Write-Host '$($waitLine -replace "'", "''")'",
+          $loginCmd,
+          "`$rc = `$LASTEXITCODE",
+          "Write-Host ''",
+          "if (`$rc -ne 0) {",
+          "  Read-Host 'Press Enter to close' | Out-Null",
+          "} else {",
+          "  Start-Sleep -Milliseconds 1500",
+          "}"
+        ) -join "`r`n"
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psScript))
+        $proc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encoded) -PassThru
+      }
+    } catch { }
+    if ($proc) {
+      $watchTimer = New-Object System.Windows.Forms.Timer
+      $watchTimer.Interval = 500
+      $watchTimer.Tag = $proc
+      $watchTimer.add_Tick({
+        param($sender, $event)
+        $p = $sender.Tag
+        $done = $true
+        try { $done = ($null -eq $p) -or $p.HasExited } catch { $done = $true }
+        if ($done) {
+          $sender.Stop()
+          try { if ($p) { $p.Dispose() } } catch { }
+          try { $sender.Dispose() } catch { }
+          try { Start-SnapshotFetch } catch { }
+        }
+      })
+      $watchTimer.Start()
+    }
+    return
+  }
+  $subCmd = if ($Action -eq "refresh") {
+    "$baseCmd acc refresh --all --provider $prov --json"
+  } else {
+    "$baseCmd acc use $TargetId --provider $prov --json"
+  }
+  $ps = [powershell]::Create()
+  $null = $ps.AddScript({
+    param($FullCmd, $UseWslShell)
+    try {
+      if ($UseWslShell) {
+        & wsl.exe bash -lc "$FullCmd >/dev/null 2>&1" | Out-Null
+      } else {
+        Invoke-Expression "$FullCmd >`$null 2>`$null" | Out-Null
+      }
+    } catch { }
+  }).AddArgument($subCmd).AddArgument([bool]$UseWsl)
+  $handle = $ps.BeginInvoke()
+  $pollTimer = New-Object System.Windows.Forms.Timer
+  $pollTimer.Interval = 250
+  $pollTimer.Tag = @{ Ps = $ps; Handle = $handle }
+  $pollTimer.add_Tick({
+    param($sender, $event)
+    $state = $sender.Tag
+    if ($null -eq $state -or $state.Handle.IsCompleted) {
+      $sender.Stop()
+      try {
+        if ($state -and $state.Ps) {
+          try { $state.Ps.EndInvoke($state.Handle) | Out-Null } catch { }
+          try { $state.Ps.Dispose() } catch { }
+        }
+      } catch { }
+      try { $sender.Dispose() } catch { }
+      try { Start-SnapshotFetch } catch { }
+    }
+  })
+  $pollTimer.Start()
+}
 
 function Hide-HorizontalDetailPopup {
   $script:detailPopupReadyForOutsideClick = $false
@@ -1616,8 +1752,33 @@ function Toggle-HorizontalDetailPopup {
     $popup.add_MouseClick({
       param($sender, $event)
       if ($event.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
-      $rects = Get-HorizontalDetailFooterRects $sender.Width $sender.Height
       $pt = [System.Drawing.Point]::new($event.X, $event.Y)
+      foreach ($hit in @($script:detailPopupHitAreas)) {
+        if ($hit -and $hit.Rect -and $hit.Rect.Contains($pt)) {
+          if ($hit.Kind -eq "toggle") {
+            if ($script:expandedAccountProvider -eq $hit.Provider) {
+              $script:expandedAccountProvider = $null
+            } else {
+              $script:expandedAccountProvider = [string]$hit.Provider
+            }
+            Update-HorizontalDetailPopupBounds
+            return
+          } elseif ($hit.Kind -eq "switch") {
+            Start-HudAccountAction "use" $hit.Provider $hit.AccountId
+            $sender.Invalidate()
+            return
+          } elseif ($hit.Kind -eq "refresh") {
+            Start-HudAccountAction "refresh" $hit.Provider ""
+            $sender.Invalidate()
+            return
+          } elseif ($hit.Kind -eq "add") {
+            Hide-HorizontalDetailPopup
+            Start-HudAccountAction "add" $hit.Provider ""
+            return
+          }
+        }
+      }
+      $rects = Get-HorizontalDetailFooterRects $sender.Width $sender.Height
       if ($rects.Refresh.Contains($pt)) {
         try { Start-SnapshotFetch } catch { }
         $sender.Invalidate()

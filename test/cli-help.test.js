@@ -237,3 +237,34 @@ test("macOS HUD rejects invalid commands before touching login startup", (t) => 
   assert.deepEqual(fs.readdirSync(f.root), []);
   process.exitCode = previousCode;
 });
+
+test("ai-battery lang persists manual ko/en/auto language across CLI and JSON snapshots", (t) => {
+  const f = fixture(t, { LANG: "en_US.UTF-8" });
+  const initial = f.run(["lang", "--json"]);
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.equal(JSON.parse(initial.stdout).language, "auto");
+  assert.equal(JSON.parse(initial.stdout).active, "en");
+
+  const setKo = f.run(["lang", "ko", "--json"]);
+  assert.equal(setKo.status, 0, setKo.stderr);
+  assert.equal(JSON.parse(setKo.stdout).language, "ko");
+  assert.equal(JSON.parse(setKo.stdout).active, "ko");
+
+  const koHelp = f.run(["acc", "--help"]);
+  assert.equal(koHelp.status, 0, koHelp.stderr);
+  assert.match(koHelp.stdout, /사용법: ai-battery acc/);
+  assert.doesNotMatch(koHelp.stdout, /호환 별칭:/);
+
+  const setEn = f.run(["lang", "en", "--json"]);
+  assert.equal(setEn.status, 0, setEn.stderr);
+  assert.equal(JSON.parse(setEn.stdout).active, "en");
+
+  const enHelp = f.run(["acc", "--help"]);
+  assert.equal(enHelp.status, 0, enHelp.stderr);
+  assert.match(enHelp.stdout, /Usage: ai-battery acc/);
+  assert.doesNotMatch(enHelp.stdout, /Compatibility aliases:/);
+
+  const setAuto = f.run(["lang", "auto", "--json"]);
+  assert.equal(setAuto.status, 0, setAuto.stderr);
+  assert.equal(JSON.parse(setAuto.stdout).language, "auto");
+});

@@ -1,6 +1,15 @@
 # npm release
 
-The prepared version is **0.2.4**, following the published 0.2.3. Preparing or pushing this patch does not publish it to npm.
+The prepared version is **0.2.5**, following the published 0.2.4. Preparing or pushing this release does not publish it to npm.
+
+## Changes in 0.2.5
+
+- Add multi-account management for Gemini (`agy`) via `ai-battery acc` (`list`, `add [--login]`, `use`, `refresh`, `usage`, `move`, `rename [--clear]`, `remove`, plus interactive TUI picker) with AES-256-GCM encrypted local vault snapshots, cross-platform OS keyring integration (Linux `secret-tool`, macOS `security`, Windows Credential Manager), per-account `installation_id` isolation, and per-account canonical quota caches to prevent cross-account or cross-OS cache bleed.
+- Add 0-PTY `ai-battery-agy-supervisor` respawn wrapper across POSIX and Windows so switching accounts from CLI (`!ai-battery acc use <account>` inside `agy` or from another terminal) or from the desktop HUD automatically reconnects and resumes the active conversation (`--resume <conversationId>`) while preserving launch flags such as `--dangerously-skip-permissions`.
+- Integrate inline account dropdown panels into existing desktop HUDs across Windows/WSL, Linux (GNOME Shell & SNI), and macOS with aligned `5h` / reset / `7d` columns, `alias (email)` display with end-ellipsis, live visual-key invalidation, one-click switching, refresh, and `+ Add account` interactive login terminals.
+- Add `ai-battery lang [auto|ko|en]` to manually configure CLI, TUI, and desktop HUD display language via shared `display-config.json`.
+- Upgrade `ai-battery config` and `ai-battery acc` interactive pickers to single-write DEC synchronized output (`\x1b[?2026h`…`\x1b[?2026l`) with clean foreground-only blue selection highlighting and white bold headers.
+- Eliminate repeated Windows keyring subprocess spawns on the `capture-antigravity` statusline hot path, parse omitted protobuf3 zero-percent quota buckets accurately, and disable ANSI escape sequences on piped `ai-battery acc` output.
 
 ## Fixes in 0.2.4
 
@@ -73,16 +82,16 @@ The active runner keeps its Python code until the next launch. Updating the CLI 
 ```text
 npm run check
 npm run smoke:linux
-mkdir -p .cache/releases/0.2.4
+mkdir -p .cache/releases/0.2.5
 npm pack --dry-run --json
-npm pack --pack-destination .cache/releases/0.2.4 --json
+npm pack --pack-destination .cache/releases/0.2.5 --json
 ```
 
 The regression suite includes real PTYs: an already-running wrapped Codex remains interactive during setup, the same Bash command cache launches it again, a fresh shell displays the usage row, and an attached tmux client displays the bar after live setup. An open wrapper reader retains its old bytes, compatibility command paths and recovery backups survive, and user Codex/shell/tmux settings are compared exactly.
 
 POSIX screen regressions replay actual output into a terminal emulator and inspect the rendered rows, cursor and scrollback. They cover repeated Korean error rows, narrow widths, wide/combining characters, control sequences, shorter replacement text, resize and keyboard input through a live PTY.
 
-Install the published 0.2.3 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.2.4 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.2.4/`.
+Install the published 0.2.4 into an isolated npm prefix, open the PTY fixture, upgrade that prefix to the exact 0.2.5 tarball, and run default setup while the original terminal remains open. Codex's managed first-row fields should update while unrelated settings, the original recovery snapshot, shell integration and running sessions remain intact. The same fixture can cover legacy 0.1.24 and 0.1.27 upgrades. Save the lifecycle report, package manifest, SHA256 checksum, installed-package smoke report and publish dry-run under `.cache/releases/0.2.5/`.
 
 The Linux GUI smoke test opens the actual popup in an isolated GNOME 50.1 Wayland session, verifies zero border width for the content and box pointer, and saves a screenshot. It also checks shared macOS SVG size, provider visibility, extension fallback/reconnect and shutdown. Native Windows/macOS runtime tests require their respective environments; platform-neutral regressions still run here.
 
@@ -94,16 +103,16 @@ Inspect the tarball for runtime modules, stable bin entrypoints and required pla
 
 ```text
 npm whoami
-npm publish .cache/releases/0.2.4/ai-battery-0.2.4.tgz --access public --tag latest
+npm publish .cache/releases/0.2.5/ai-battery-0.2.5.tgz --access public --tag latest
 npm view ai-battery version dist-tags --json
 ```
 
-Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.2.4 is already published, increment the version and repeat verification. Tag the tested commit `v0.2.4` after publication.
+Authenticate with `npm login` if required, and complete npm 2FA when requested. If 0.2.5 is already published, increment the version and repeat verification. Tag the tested commit `v0.2.5` after publication.
 
 ## Update and enable terminal display
 
 ```text
-npm install -g ai-battery@0.2.4
+npm install -g ai-battery@0.2.5
 ai-battery setup
 ai-battery setup tmux
 tmux

@@ -1,0 +1,492 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { parseAgyCredential, syncAgySettingsGcp } from "../lib/accounts/token.js";
+import { createVaultCipher } from "../lib/accounts/vault.js";
+import { parseAgyUsageJson, parseQuotaSummaryApi, resolvePlanFromCodeAssist } from "../lib/accounts/quota.js";
+import { createAccountService } from "../lib/accounts/service.js";
+import { formatGroupLabel, renderAccountsMarkdown, renderAccountsTable } from "../lib/accounts/render.js";
+import { buildResumeArgs } from "../bin/ai-battery-agy-supervisor.js";
+
+const CLI = fileURLToPath(new URL("../bin/ai-battery.js", import.meta.url));
+const SUPERVISOR = fileURLToPath(new URL("../bin/ai-battery-agy-supervisor.js", import.meta.url));
+
+function makeJwt(claims) {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return `${header}.${payload}.sig`;
+}
+
+function makeCredential({
+  email = "alpha@example.com",
+  sub = "sub-alpha",
+  refreshToken = "rt-alpha",
+  accessToken = "at-alpha",
+  authMethod = "consumer",
+  projectId = "",
+  region = "",
+  userTier = "g1-pro-tier"
+} = {}) {
+  return JSON.stringify({
+    token: {
+      access_token: accessToken,
+      token_type: "Bearer",
+      refresh_token: refreshToken,
+      expiry: "2099-01-01T00:00:00Z"
+    },
+    auth_method: authMethod,
+    id_token: makeJwt({ email, sub, email_verified: true }),
+    ...(projectId ? { project_id: projectId } : {}),
+    ...(region ? { region } : {}),
+    ...(userTier ? { user_tier: userTier } : {})
+  });
+}
+
+function makeFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-acct-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stateDir = path.join(root, "state");
+  const dataDir = path.join(root, "data");
+  const tokenFile = path.join(root, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  const installFile = path.join(root, ".gemini", "antigravity-cli", "installation_id");
+  const settingsFile = path.join(root, ".gemini", "antigravity-cli", "settings.json");
+
+  let keyringValue = null;
+  const keyringAdapter = {
+    available: () => true,
+    read: () => (keyringValue !== null
+      ? { ok: true, notFound: false, value: keyringValue, error: null }
+      : { ok: false, notFound: true, value: null, error: null }),
+    write: (secret) => { keyringValue = secret; return { ok: true, error: null }; },
+    delete: () => { keyringValue = null; return { ok: true, notFound: false, error: null }; },
+    getValue: () => keyringValue
+  };
+
+  const env = {
+    ...process.env,
+    HOME: root,
+    USERPROFILE: root,
+    AI_BATTERY_STATE_DIR: stateDir,
+    AI_BATTERY_DATA_DIR: dataDir,
+    AI_BATTERY_ACCOUNT_STORAGE: "file",
+    AI_BATTERY_DISABLE_PLAN_FETCH: "1",
+    AI_BATTERY_NO_UPDATE_CHECK: "1",
+    AI_BATTERY_COLUMNS: "120"
+  };
+
+  const writeToken = (raw) => {
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, raw, { mode: 0o600 });
+    keyringValue = raw;
+  };
+
+  const runCli = (args, input = undefined, extraEnv = {}) => spawnSync(process.execPath, [CLI, ...args], {
+    env: { ...env, ...extraEnv },
+    input: input === undefined ? undefined : (typeof input === "string" ? input : JSON.stringify(input)),
+    encoding: "utf8",
+    timeout: 10000
+  });
+
+  return {
+    root,
+    stateDir,
+    dataDir,
+    tokenFile,
+    installFile,
+    settingsFile,
+    keyringAdapter,
+    env,
+    writeToken,
+    runCli
+  };
+}
+
+test("token parser extracts OIDC claims, scopes GCP accounts, and syncs settings.json", (t) => {
+  const f = makeFixture(t);
+  const consumer = parseAgyCredential(makeCredential({ email: "user@example.com", sub: "u1", userTier: "g1-ultra-tier" }));
+  assert.equal(consumer.email, "user@example.com");
+  assert.equal(consumer.sub, "u1");
+  assert.equal(consumer.plan, "Ultra");
+
+  const gcp = parseAgyCredential(makeCredential({
+    email: "user@example.com",
+    sub: "u1",
+    authMethod: "gcp",
+    projectId: "my-gcp-proj",
+    region: "us",
+    userTier: ""
+  }));
+  assert.notEqual(gcp.id, consumer.id);
+  assert.equal(gcp.plan, "PayGo");
+
+  fs.mkdirSync(path.dirname(f.settingsFile), { recursive: true });
+  fs.writeFileSync(f.settingsFile, JSON.stringify({ statusLine: { type: "command", command: "keep-me" } }, null, 2));
+  syncAgySettingsGcp(f.settingsFile, { authMethod: "gcp", projectId: "my-gcp-proj", region: "us" });
+  const afterGcp = JSON.parse(fs.readFileSync(f.settingsFile, "utf8"));
+  assert.deepEqual(afterGcp.gcp, { project: "my-gcp-proj", location: "us" });
+  assert.equal(afterGcp.statusLine.command, "keep-me");
+
+  syncAgySettingsGcp(f.settingsFile, { authMethod: "consumer" });
+  const afterConsumer = JSON.parse(fs.readFileSync(f.settingsFile, "utf8"));
+  assert.equal(Object.hasOwn(afterConsumer, "gcp"), false);
+  assert.equal(afterConsumer.statusLine.command, "keep-me");
+});
+
+test("vault AES-256-GCM cipher encrypts and decrypts snapshots with key file isolation", (t) => {
+  const f = makeFixture(t);
+  const cipher = createVaultCipher(path.join(f.dataDir, "encryption.key"));
+  const plain = Buffer.from(makeCredential(), "utf8");
+  const sealed = cipher.encrypt(plain);
+  assert.ok(sealed.toString("utf8").startsWith("ai-battery-vault:v1:"));
+  assert.equal(sealed.toString("utf8").includes("rt-alpha"), false);
+  assert.deepEqual(cipher.decrypt(sealed), plain);
+});
+
+test("resolvePlanFromCodeAssist maps paidTier and currentTier labels accurately", () => {
+  assert.equal(resolvePlanFromCodeAssist({ paidTier: { id: "g1-pro-tier", name: "Google AI Pro" }, currentTier: { id: "free-tier" } }), "Pro");
+  assert.equal(resolvePlanFromCodeAssist({ paidTier: { id: "g1-ultra-tier" } }), "Ultra");
+  assert.equal(resolvePlanFromCodeAssist({ currentTier: { id: "free-tier" } }), "Free");
+  assert.equal(resolvePlanFromCodeAssist({ currentTier: { id: "free-tier" } }, { authMethod: "gcp", projectId: "p1" }), "PayGo");
+  assert.equal(formatGroupLabel("Gemini Models"), "Gemini");
+  assert.equal(formatGroupLabel("Claude and GPT models"), "Claude and GPT");
+  const zeroSummary = parseQuotaSummaryApi({
+    groups: [
+      {
+        displayName: "Claude and GPT models",
+        buckets: [
+          { bucketId: "3p-weekly", window: "weekly", resetTime: "2099-12-08T08:52:31Z" },
+          { bucketId: "3p-5h", window: "5h", remainingFraction: 1 }
+        ]
+      }
+    ]
+  });
+  assert.equal(zeroSummary.weekly.remainingPercent, 0);
+  assert.equal(zeroSummary.fiveHour.remainingPercent, 100);
+});
+
+test("parseAgyUsageJson parses official agy usage --json groups and windows", () => {
+  const sample = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.11, reset_time: "2099-12-08T08:52:31Z" },
+              { id: "gemini-5h", window: "5h", remaining_fraction: 0.99, reset_time: "2099-12-04T07:36:20Z" }
+            ]
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", window: "weekly", remaining_fraction: 0.85, reset_time: "2099-12-08T08:52:31Z" },
+              { id: "3p-5h", window: "5h", remaining_fraction: 0.60, reset_time: "2099-12-04T07:36:20Z" }
+            ]
+          }
+        ]
+      }
+    }
+  });
+  const parsed = parseAgyUsageJson(sample, Date.parse("2026-12-04T03:00:00Z"));
+  assert.equal(parsed.fiveHour.remainingPercent, 60);
+  assert.equal(parsed.fiveHour.group, "Claude and GPT models");
+  assert.equal(parsed.weekly.remainingPercent, 11);
+  assert.equal(parsed.weekly.group, "Gemini Models");
+  assert.equal(parsed.groups.length, 2);
+});
+
+test("account service supports add, multi-account quota tracking, best/next/- switch, installation_id, and HUD summary", (t) => {
+  const f = makeFixture(t);
+  const origInstallId = "11111111-2222-4333-8444-555555555555";
+  fs.mkdirSync(path.dirname(f.installFile), { recursive: true });
+  fs.writeFileSync(f.installFile, origInstallId);
+
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    env: f.env,
+    keyringAdapter: f.keyringAdapter
+  });
+
+  // Add account 1 (main)
+  const credA = makeCredential({ email: "main@example.com", sub: "sub-main", refreshToken: "rt-main", userTier: "g1-pro-tier" });
+  f.writeToken(credA);
+  const addedA = service.addCurrentAccount({ alias: "main" });
+  assert.equal(addedA.ok, true);
+  assert.equal(addedA.account.alias, "main");
+
+  // Seed low quota for main
+  service.getQuotaStore().put(addedA.account.id, {
+    fiveHour: { remainingPercent: 10, resetsAt: "2099-01-01T05:00:00Z", group: "Gemini Models" },
+    weekly: { remainingPercent: 15, resetsAt: "2099-01-07T00:00:00Z", group: "Gemini Models" },
+    groups: [],
+    quotas: [{ id: "gemini-5h", remainingPercent: 10, usedPercent: 90, windowMinutes: 300, resetsAt: "2099-01-01T05:00:00Z" }],
+    plan: "Pro",
+    updatedAt: new Date().toISOString()
+  });
+
+  // Add account 2 (sub1) with high quota
+  const credB = makeCredential({ email: "sub1@example.com", sub: "sub-sub1", refreshToken: "rt-sub1", userTier: "g1-ultra-tier" });
+  f.writeToken(credB);
+  const addedB = service.addCurrentAccount({ alias: "sub1" });
+  service.getQuotaStore().put(addedB.account.id, {
+    fiveHour: { remainingPercent: 95, resetsAt: "2099-01-01T06:00:00Z", group: "Gemini Models" },
+    weekly: { remainingPercent: 90, resetsAt: "2099-01-07T00:00:00Z", group: "Gemini Models" },
+    groups: [],
+    quotas: [{ id: "gemini-5h", remainingPercent: 95, usedPercent: 5, windowMinutes: 300, resetsAt: "2099-01-01T06:00:00Z" }],
+    plan: "Ultra",
+    updatedAt: new Date().toISOString()
+  });
+
+  // Switch back to main, then test `best`
+  service.switchAccount("main", { reload: false });
+  assert.equal(fs.readFileSync(f.installFile, "utf8"), origInstallId);
+
+  const listing = service.listAccounts();
+  assert.equal(listing.accounts.length, 2);
+  assert.equal(listing.accounts[0].alias, "main");
+  assert.equal(listing.accounts[0].active, true);
+  assert.equal(listing.accounts[1].alias, "sub1");
+  assert.equal(listing.accounts[1].recommended, true);
+
+  const table = renderAccountsTable(listing.accounts, { color: false, width: 110, language: "ko" });
+  assert.match(table, /main/);
+  assert.match(table, /sub1/);
+  assert.match(table, /95%/);
+  assert.doesNotMatch(table, /★/);
+
+  // Reorder accounts and verify persisted order
+  const moved = service.moveAccount("sub1", "up");
+  assert.equal(moved.changed, true);
+  assert.equal(moved.accounts[0].alias, "sub1");
+  assert.equal(moved.accounts[1].alias, "main");
+  service.moveAccount("main", "1");
+  assert.equal(service.listAccounts().accounts[0].alias, "main");
+
+  // Switch to `best` -> picks sub1, updates keyring + file mirror + distinct installation_id
+  const swBest = service.switchAccount("best", { reload: false });
+  assert.equal(swBest.account.alias, "sub1");
+  assert.equal(parseAgyCredential(f.keyringAdapter.getValue()).email, "sub1@example.com");
+  assert.equal(parseAgyCredential(fs.readFileSync(f.tokenFile, "utf8")).email, "sub1@example.com");
+  const sub1InstallId = fs.readFileSync(f.installFile, "utf8");
+  assert.notEqual(sub1InstallId, origInstallId);
+
+  // Switch `-` -> returns to main and restores original installation_id
+  const swPrev = service.switchAccount("-", { reload: false });
+  assert.equal(swPrev.account.alias, "main");
+  assert.equal(fs.readFileSync(f.installFile, "utf8"), origInstallId);
+
+  // HUD summary exposes clean metadata
+  const hud = service.getHudAccountsSummary({ provider: "antigravity" });
+  assert.equal(hud.supported, true);
+  assert.equal(hud.activeAlias, "main");
+  assert.equal(hud.count, 2);
+  assert.equal(hud.items.length, 2);
+});
+
+test("statusLine quota updates attribute to matching account by reset timestamp and never clobber another account", (t) => {
+  const f = makeFixture(t);
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    env: f.env,
+    keyringAdapter: f.keyringAdapter
+  });
+  f.writeToken(makeCredential({ email: "a@example.com", sub: "sub-a", refreshToken: "rt-a" }));
+  const accA = service.addCurrentAccount({ alias: "accA" }).account;
+  service.getQuotaStore().put(accA.id, {
+    fiveHour: { remainingPercent: 75, resetsAt: "2099-12-04T07:36:20Z", group: "Gemini Models" },
+    weekly: { remainingPercent: 5, resetsAt: "2099-12-08T08:52:31Z", group: "Gemini Models" },
+    groups: [], quotas: [], plan: "Pro", updatedAt: new Date().toISOString()
+  });
+  f.writeToken(makeCredential({ email: "b@example.com", sub: "sub-b", refreshToken: "rt-b" }));
+  const accB = service.addCurrentAccount({ alias: "accB" }).account;
+  service.getQuotaStore().put(accB.id, {
+    fiveHour: { remainingPercent: 100, resetsAt: "2099-12-04T08:30:00Z", group: "Gemini Models" },
+    weekly: { remainingPercent: 25, resetsAt: "2099-12-08T06:26:44Z", group: "Gemini Models" },
+    groups: [], quotas: [], plan: "Pro", updatedAt: new Date().toISOString()
+  });
+
+  // Live disk token is accB, but an already-running agy session for accA reports accA's draining quota.
+  const target = service.recordActiveStatuslineQuota({
+    quotas: [
+      { id: "gemini-5h", remainingPercent: 70, windowMinutes: 300, resetsAt: "2099-12-04T07:36:20Z" },
+      { id: "gemini-weekly", remainingPercent: 4, windowMinutes: 10080, resetsAt: "2099-12-08T08:52:31Z" }
+    ]
+  });
+  assert.equal(target, accA.id);
+  assert.equal(service.getQuotaStore().get(accA.id).fiveHour.remainingPercent, 70);
+  assert.equal(service.getQuotaStore().get(accB.id).fiveHour.remainingPercent, 100);
+  assert.equal(service.getQuotaStore().get(accB.id).weekly.remainingPercent, 25);
+});
+
+test("0-PTY agy supervisor automatically respawns with --resume on switch request", (t) => {
+  const f = makeFixture(t);
+  assert.deepEqual(
+    buildResumeArgs(["--dangerously-skip-permissions", "-c", "--model", "gemini"], "conv-abc"),
+    ["--dangerously-skip-permissions", "--model", "gemini", "--resume", "conv-abc"]
+  );
+
+  // Create a fake agy script: run 1 records a switch request + exits via SIGTERM; run 2 verifies --resume flag.
+  const runsFile = path.join(f.root, "runs.json");
+  const fakeAgy = path.join(f.root, "fake-agy.mjs");
+  fs.writeFileSync(fakeAgy, `
+import fs from "node:fs";
+import path from "node:path";
+import { createAgySessionIpc } from ${JSON.stringify(fileURLToPath(new URL("../lib/accounts/session-ipc.js", import.meta.url)))};
+
+const runsFile = ${JSON.stringify(runsFile)};
+const runs = fs.existsSync(runsFile) ? JSON.parse(fs.readFileSync(runsFile, "utf8")) : [];
+runs.push(process.argv.slice(2));
+fs.writeFileSync(runsFile, JSON.stringify(runs));
+
+const sessionId = process.env.AI_BATTERY_AGY_SESSION;
+if (runs.length === 1 && sessionId) {
+  const ipc = createAgySessionIpc(path.join(process.env.AI_BATTERY_STATE_DIR, "agy-sessions"));
+  ipc.triggerReload({ sessionId, accountId: "acct_next", alias: "sub1", conversationId: "conv-42", signalNow: false });
+  process.exit(0);
+}
+process.exit(0);
+`, "utf8");
+
+  const res = spawnSync(process.execPath, [SUPERVISOR, "--", fakeAgy, "--dangerously-skip-permissions"], {
+    env: f.env,
+    encoding: "utf8",
+    timeout: 10000
+  });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  const runs = JSON.parse(fs.readFileSync(runsFile, "utf8"));
+  assert.equal(runs.length, 2);
+  assert.deepEqual(runs[0], ["--dangerously-skip-permissions"]);
+  assert.deepEqual(runs[1], ["--dangerously-skip-permissions", "--resume", "conv-42"]);
+});
+
+test("CLI account commands, setup/reset, and JSON HUD accounts integration work end-to-end", (t) => {
+  const f = makeFixture(t);
+  const setup = f.runCli(["setup", "gemini", "--json"]);
+  assert.equal(setup.status, 0, setup.stderr + setup.stdout);
+
+  f.writeToken(makeCredential({ email: "one@example.com", sub: "sub-1", refreshToken: "rt-1" }));
+  const add1 = f.runCli(["acc", "add", "one", "--json"]);
+  assert.equal(add1.status, 0, add1.stderr + add1.stdout);
+  assert.equal(JSON.parse(add1.stdout).account.alias, "one");
+
+  f.writeToken(makeCredential({ email: "two@example.com", sub: "sub-2", refreshToken: "rt-2" }));
+  const add2 = f.runCli(["account", "add", "two", "--json"]);
+  assert.equal(add2.status, 0, add2.stderr + add2.stdout);
+
+  const ls = f.runCli(["acc", "ls", "--json"]);
+  assert.equal(ls.status, 0, ls.stderr + ls.stdout);
+  assert.equal(JSON.parse(ls.stdout).accounts.length, 2);
+
+  const sw = f.runCli(["acc", "use", "one", "--no-reload", "--json"]);
+  assert.equal(sw.status, 0, sw.stderr + sw.stdout);
+  assert.equal(JSON.parse(sw.stdout).account.alias, "one");
+
+  const cleared = f.runCli(["acc", "rename", "one", "--clear", "--json"]);
+  assert.equal(cleared.status, 0, cleared.stderr + cleared.stdout);
+  assert.equal(JSON.parse(cleared.stdout).alias, "");
+  const restored = f.runCli(["acc", "rename", "1", "one", "--json"]);
+  assert.equal(restored.status, 0, restored.stderr + restored.stdout);
+  assert.equal(JSON.parse(restored.stdout).alias, "one");
+
+  // Capture statusline and verify ai-battery --json includes accounts metadata for HUD.
+  const cap = f.runCli(["capture-antigravity", "--silent"], {
+    session_id: "s1",
+    model: { id: "gemini-pro" },
+    quota: { "gemini-5h": { remaining_fraction: 0.72, reset_in_seconds: 3600 } }
+  });
+  assert.equal(cap.status, 0, cap.stderr);
+  const jsonOut = f.runCli(["--provider", "gemini", "--json"]);
+  assert.equal(jsonOut.status, 0, jsonOut.stderr);
+  const agyRow = JSON.parse(jsonOut.stdout).results[0];
+  assert.equal(agyRow.accounts.supported, true);
+  assert.equal(agyRow.accounts.activeAlias, "one");
+  assert.equal(agyRow.accounts.count, 2);
+
+  // Reset gemini cleanly removes managed statusLine.
+  const reset = f.runCli(["reset", "gemini", "--json"]);
+  assert.equal(reset.status, 0, reset.stderr + reset.stdout);
+
+  // Render markdown sanity check
+  assert.match(renderAccountsMarkdown([], { language: "en" }), /No accounts registered/);
+});
+
+test("multi-account antigravity isolates canonical cache from untagged legacy caches and exiting previous-account statuslines", (t) => {
+  const f = makeFixture(t);
+  const sharedUsageDir = path.join(f.root, "shared-usage");
+  fs.mkdirSync(sharedUsageDir, { recursive: true });
+  const extraEnv = { AI_BATTERY_SHARED_USAGE_STATE_DIR: sharedUsageDir };
+
+  f.writeToken(makeCredential({ email: "one@example.com", sub: "sub-1", refreshToken: "rt-1" }));
+  assert.equal(f.runCli(["acc", "add", "one", "--json"], undefined, extraEnv).status, 0);
+  // Capture Account 1 quota: 51% 5h, 0% weekly
+  assert.equal(f.runCli(["capture-antigravity", "--silent"], {
+    session_id: "s-one",
+    model: { id: "gemini-pro" },
+    quota: {
+      "gemini-5h": { remaining_fraction: 0.51, reset_in_seconds: 7200 },
+      "gemini-weekly": { remaining_fraction: 0.0, reset_in_seconds: 300000 }
+    }
+  }, extraEnv).status, 0);
+
+  f.writeToken(makeCredential({ email: "two@example.com", sub: "sub-2", refreshToken: "rt-2" }));
+  assert.equal(f.runCli(["acc", "add", "two", "--json"], undefined, extraEnv).status, 0);
+  // Capture Account 2 quota: 98% 5h, 24% weekly (distinct reset windows)
+  assert.equal(f.runCli(["capture-antigravity", "--silent"], {
+    session_id: "s-two",
+    model: { id: "gemini-pro" },
+    quota: {
+      "gemini-5h": { remaining_fraction: 0.98, reset_in_seconds: 17000 },
+      "gemini-weekly": { remaining_fraction: 0.24, reset_in_seconds: 280000 }
+    }
+  }, extraEnv).status, 0);
+
+  // Simulate an untagged legacy Windows agy writing Account 1's 0% weekly into shared legacy files.
+  const futureTs = new Date(Date.now() + 60000).toISOString();
+  const legacyPayload = {
+    provider: "antigravity",
+    version: 1,
+    timestamp: futureTs,
+    quotaObservedAt: futureTs,
+    model: "gemini-pro",
+    quotas: [
+      { id: "gemini-5h", remainingPercent: 51, usedPercent: 49, windowMinutes: 300, resetsAt: new Date(Date.now() + 7200 * 1000).toISOString(), resetPassed: false },
+      { id: "gemini-weekly", remainingPercent: 0, usedPercent: 100, windowMinutes: 10080, resetsAt: new Date(Date.now() + 300000 * 1000).toISOString(), resetPassed: false }
+    ]
+  };
+  fs.writeFileSync(path.join(sharedUsageDir, "antigravity-account-usage.json"), JSON.stringify(legacyPayload));
+  fs.writeFileSync(path.join(sharedUsageDir, "antigravity-statusline.json"), JSON.stringify(legacyPayload));
+
+  // Simulate a dying Account 1 agy firing one last statusLine right after switching to Account 2.
+  assert.equal(f.runCli(["capture-antigravity", "--silent"], {
+    session_id: "s-one",
+    model: { id: "gemini-pro" },
+    quota: {
+      "gemini-5h": { remaining_fraction: 0.50, reset_in_seconds: 7200 },
+      "gemini-weekly": { remaining_fraction: 0.0, reset_in_seconds: 300000 }
+    }
+  }, extraEnv).status, 0);
+
+  // Account 2 must still read 98% 5h / 24% weekly cleanly — never 0% from Account 1 or legacy files!
+  const jsonOut = f.runCli(["--provider", "gemini", "--json"], undefined, extraEnv);
+  assert.equal(jsonOut.status, 0, jsonOut.stderr);
+  const agyRow = JSON.parse(jsonOut.stdout).results[0];
+  assert.equal(agyRow.primary.remainingPercent, 98);
+  assert.equal(agyRow.secondary.remainingPercent, 24);
+  const accTwo = agyRow.accounts.items.find(item => item.alias === "two");
+  const accOne = agyRow.accounts.items.find(item => item.alias === "one");
+  assert.equal(accTwo.fiveHour.remainingPercent, 98);
+  assert.equal(accTwo.weekly.remainingPercent, 24);
+  assert.equal(accOne.fiveHour.remainingPercent, 50);
+  assert.equal(accOne.weekly.remainingPercent, 0);
+});

@@ -379,11 +379,19 @@ function Update-HudFromSnapshot($Snapshot) {
     # Timestamps and fetch metadata do not affect the frame. Keep polling and
     # caching fresh snapshots, but leave an identical screen untouched.
     $visualRows = @($texts.Rows | ForEach-Object {
+      $acctSig = if ($_.Result -and $_.Result.accounts -and $_.Result.accounts.items) {
+        @($_.Result.accounts.items | ForEach-Object {
+          $fh = if ($_.fiveHour -and $null -ne $_.fiveHour.remainingPercent) { [int]$_.fiveHour.remainingPercent } else { -1 }
+          $wk = if ($_.weekly -and $null -ne $_.weekly.remainingPercent) { [int]$_.weekly.remainingPercent } else { -1 }
+          "$($_.id):$([int][bool]$_.active):$([int][bool]$_.stored):$($_.label):$fh`:$wk"
+        }) -join "|"
+      } else { "" }
       @{ Provider = $_.Provider; Prefix = $_.Parts.Prefix; Percent = $_.Parts.Percent;
          Running = $_.Parts.Running; Color = $_.Parts.TextColor.ToArgb();
-         Reset = $_.Parts.ResetValue; Week = $_.Parts.WeekValue; Extra = $_.Parts.ExtraText }
+         Reset = $_.Parts.ResetValue; Week = $_.Parts.WeekValue; Extra = $_.Parts.ExtraText;
+         Accounts = $acctSig }
     })
-    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText; Backdrop = [bool]$script:hudContrastBackdrop; CodexIcon = [string]$script:hudCodexIconMode; Layout = $script:hudCustomLayout } | ConvertTo-Json -Depth 5 -Compress)
+    $key = (@{ Rows = $visualRows; Scale = $script:hudScale; DarkText = $script:hudDarkText; Backdrop = [bool]$script:hudContrastBackdrop; CodexIcon = [string]$script:hudCodexIconMode; Layout = $script:hudCustomLayout; Lang = [string]$script:hudLanguage } | ConvertTo-Json -Depth 5 -Compress)
     if ($script:hudVisualKey -eq $key) {
       Invalidate-DockedTuiIfChanged $Snapshot
       Update-HudVisibilityForFullscreen
@@ -421,6 +429,9 @@ function Update-HudFromSnapshot($Snapshot) {
       }
     } finally { $panel.ResumeLayout() }
     Resize-HudToContent
+    if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) {
+      try { Update-HorizontalDetailPopupBounds } catch { $script:detailPopupForm.Invalidate() }
+    }
     $script:hudVisualKey = $key
   } catch {
     Show-HudMessage "AI Battery unavailable"

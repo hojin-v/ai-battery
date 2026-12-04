@@ -3,13 +3,19 @@ use framework "Foundation"
 use scripting additions
 
 property statusItem : missing value
+property statusMenu : missing value
 property detailItem : missing value
+property accountRootItem : missing value
+property refreshItem : missing value
+property quitItem : missing value
 property detailView : missing value
 property refreshTimer : missing value
 property titleCommand : ""
 property detailCommand : ""
 property tooltipCommand : ""
 property stateCommand : ""
+property accountsCommand : ""
+property cliBaseCommand : ""
 property refreshInterval : 2
 property activeRefreshInterval : 2
 property readyRefreshInterval : 2
@@ -30,6 +36,8 @@ on run argv
       set refreshInterval to (item 4 of argv) as real
     end try
     if (count of argv) is greater than or equal to 5 then set stateCommand to item 5 of argv
+    if (count of argv) is greater than or equal to 6 then set accountsCommand to item 6 of argv
+    if (count of argv) is greater than or equal to 7 then set cliBaseCommand to item 7 of argv
   else
     if (count of argv) is greater than or equal to 3 then
       try
@@ -52,6 +60,9 @@ on run argv
   set detailItem to current application's NSMenuItem's alloc()'s initWithTitle:"Loading..." action:(missing value) keyEquivalent:""
   detailItem's setEnabled:false
   statusMenu's addItem:detailItem
+  set accountRootItem to current application's NSMenuItem's alloc()'s initWithTitle:"Gemini Accounts" action:(missing value) keyEquivalent:""
+  accountRootItem's setHidden:true
+  statusMenu's addItem:accountRootItem
   statusMenu's addItem:(current application's NSMenuItem's separatorItem())
 
   set refreshItem to current application's NSMenuItem's alloc()'s initWithTitle:"Refresh" action:"refresh:" keyEquivalent:"r"
@@ -192,9 +203,164 @@ on refresh_(sender)
   end if
 
   statusItem's button()'s setToolTip:tooltipText
+  my updateAccountMenu_()
   my updateFastWindowForState_(hudState)
   my scheduleRefresh_(my refreshIntervalForState_(hudState))
 end refresh_
+
+on updateAccountMenu_()
+  if accountsCommand is "" or cliBaseCommand is "" then
+    accountRootItem's setHidden:true
+    return
+  end if
+  set rawJson to ""
+  try
+    set rawJson to (do shell script (accountsCommand as text))
+  end try
+  if rawJson is "" then
+    accountRootItem's setHidden:true
+    return
+  end if
+  try
+    set nsStr to current application's NSString's stringWithString:rawJson
+    set nsData to nsStr's dataUsingEncoding:(current application's NSUTF8StringEncoding)
+    set parsed to current application's NSJSONSerialization's JSONObjectWithData:nsData options:0 |error|:(missing value)
+    if parsed is missing value then return
+    set accList to parsed's objectForKey:"accounts"
+    set uiLang to "en"
+    set langVal to parsed's objectForKey:"language"
+    if langVal is not missing value and langVal is not (current application's NSNull's |null|()) then
+      set uiLang to (langVal as text)
+    end if
+    set isKo to (uiLang is "ko")
+    if refreshItem is not missing value then
+      if isKo then
+        refreshItem's setTitle:"새로고침"
+      else
+        refreshItem's setTitle:"Refresh"
+      end if
+    end if
+    if quitItem is not missing value then
+      if isKo then
+        quitItem's setTitle:"AI Battery 종료"
+      else
+        quitItem's setTitle:"Quit AI Battery"
+      end if
+    end if
+    set subMenu to current application's NSMenu's alloc()'s initWithTitle:"Gemini"
+    if isKo then
+      set activeLabel to "계정 연결"
+    else
+      set activeLabel to "Connect account"
+    end if
+    set totalCount to 0
+    if accList is not missing value then
+      set totalCount to (accList's |count|()) as integer
+      repeat with acc in accList
+        set accId to (acc's objectForKey:"id") as text
+        set compactLbl to (acc's objectForKey:"compactLabel") as text
+        set fullLbl to (acc's objectForKey:"label") as text
+        if fullLbl is "" then set fullLbl to compactLbl
+        if (count of characters of fullLbl) > 26 then
+          set fullLbl to (text 1 thru 25 of fullLbl) & "…"
+        end if
+        set isActive to (acc's objectForKey:"active") as boolean
+        set isStored to (acc's objectForKey:"stored") as boolean
+        if isActive then set activeLabel to compactLbl
+        set fhText to "--%"
+        set fhObj to acc's objectForKey:"fiveHour"
+        if fhObj is not missing value and fhObj is not (current application's NSNull's |null|()) then
+          set pctVal to fhObj's objectForKey:"remainingPercent"
+          if pctVal is not missing value and pctVal is not (current application's NSNull's |null|()) then
+            set fhText to ((pctVal as integer) as text) & "%"
+          end if
+        end if
+        set wkPart to ""
+        set wkObj to acc's objectForKey:"weekly"
+        if wkObj is not missing value and wkObj is not (current application's NSNull's |null|()) then
+          set wkVal to wkObj's objectForKey:"remainingPercent"
+          if wkVal is not missing value and wkVal is not (current application's NSNull's |null|()) then
+            set wkPart to "   7d " & ((wkVal as integer) as text) & "%"
+          end if
+        end if
+        set rowTitle to fullLbl & "   5h " & fhText & wkPart
+        if isActive then
+          if isKo then
+            set activeTag to "   [사용중]"
+          else
+            set activeTag to "   [Active]"
+          end if
+          set rowItem to current application's NSMenuItem's alloc()'s initWithTitle:(rowTitle & activeTag) action:(missing value) keyEquivalent:""
+          rowItem's setEnabled:false
+        else if isStored then
+          if isKo then
+            set switchTag to "   전환"
+          else
+            set switchTag to "   Switch"
+          end if
+          set rowItem to current application's NSMenuItem's alloc()'s initWithTitle:(rowTitle & switchTag) action:"switchAccount:" keyEquivalent:""
+          rowItem's setTarget:me
+          rowItem's setRepresentedObject:accId
+        else
+          set rowItem to current application's NSMenuItem's alloc()'s initWithTitle:rowTitle action:(missing value) keyEquivalent:""
+          rowItem's setEnabled:false
+        end if
+        subMenu's addItem:rowItem
+      end repeat
+    end if
+    if totalCount > 0 then subMenu's addItem:(current application's NSMenuItem's separatorItem())
+    if isKo then
+      set addTitle to "+ 계정 추가"
+      set refTitle to "↻ 새로고침"
+    else
+      set addTitle to "+ Add account"
+      set refTitle to "↻ Refresh"
+    end if
+    set addItem to current application's NSMenuItem's alloc()'s initWithTitle:addTitle action:"addAccount:" keyEquivalent:""
+    addItem's setTarget:me
+    subMenu's addItem:addItem
+    if totalCount > 0 then
+      set refAccItem to current application's NSMenuItem's alloc()'s initWithTitle:refTitle action:"refreshAccounts:" keyEquivalent:""
+      refAccItem's setTarget:me
+      subMenu's addItem:refAccItem
+    end if
+    set rootTitle to "Gemini · " & activeLabel
+    if totalCount > 1 then set rootTitle to rootTitle & " (" & (totalCount as text) & ")"
+    accountRootItem's setTitle:rootTitle
+    accountRootItem's setSubmenu:subMenu
+    accountRootItem's setHidden:false
+  end try
+end updateAccountMenu_
+
+on switchAccount_(sender)
+  if cliBaseCommand is "" then return
+  set targetId to (sender's representedObject()) as text
+  if targetId is "" then return
+  try
+    do shell script (cliBaseCommand & " acc use " & quoted form of targetId & " --provider gemini >/dev/null 2>&1 &")
+  end try
+  my startFastWindow_(30)
+  my refresh_(missing value)
+end switchAccount_
+
+on refreshAccounts_(sender)
+  if cliBaseCommand is "" then return
+  try
+    do shell script (cliBaseCommand & " acc refresh --all --provider gemini >/dev/null 2>&1 &")
+  end try
+  my startFastWindow_(30)
+  my refresh_(missing value)
+end refreshAccounts_
+
+on addAccount_(sender)
+  if cliBaseCommand is "" then return
+  try
+    tell application "Terminal"
+      activate
+      do script (cliBaseCommand & " acc add --login --provider gemini")
+    end tell
+  end try
+end addAccount_
 
 on quit_(sender)
   try

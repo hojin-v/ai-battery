@@ -1440,12 +1440,27 @@ function Format-DetailResetText([string]$Value) {
   return ($Value -replace '^(\S+)\s+(.+)$', '$1  $2')
 }
 
+function Get-AccountWindowResetText($Win) {
+  if (-not $Win) { return "" }
+  if ($Win.resetPassed) {
+    return $(if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "reset" "리셋됨" } else { "reset" })
+  }
+  if (-not $Win.resetsAt) { return "" }
+  try {
+    return ([datetime]$Win.resetsAt).ToLocalTime().ToString("HH:mm")
+  } catch {
+    return ""
+  }
+}
+
 function Get-HorizontalDetailCardLayout($Texts) {
   $rows = if ($Texts -and $Texts.Rows -and $Texts.Rows.Count -gt 0) { $Texts.Rows } else { @() }
-  $rowCount = [math]::Max(1, $rows.Count)
   $padX = Scale-HudDpiValue 14
   $padY = Scale-HudDpiValue 8
   $rowH = Scale-HudDpiValue 36
+  $acctItemH = Scale-HudDpiValue 24
+  $acctActionsH = Scale-HudDpiValue 26
+  $acctBoxPad = Scale-HudDpiValue 6
   $footerH = Scale-HudDpiValue 34
   $nameW = Scale-HudDpiValue 52
   $barX = $padX + $nameW + (Scale-HudDpiValue 12)
@@ -1454,6 +1469,16 @@ function Get-HorizontalDetailCardLayout($Texts) {
   $pctX = $barX + $barW + (Scale-HudDpiValue 10)
   $pctW = Scale-HudDpiValue 40
   $resetX = $pctX + $pctW + (Scale-HudDpiValue 14)
+
+  $hasAnyAccounts = $false
+  foreach ($row in $rows) {
+    if ($row.Result -and $row.Result.accounts -and $row.Result.accounts.supported) {
+      $hasAnyAccounts = $true
+      break
+    }
+  }
+  $toggleBtnW = if ($hasAnyAccounts) { Scale-HudDpiValue 22 } else { 0 }
+  $toggleGap = if ($hasAnyAccounts) { Scale-HudDpiValue 8 } else { 0 }
 
   $metaFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $flags = [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
@@ -1487,14 +1512,54 @@ function Get-HorizontalDetailCardLayout($Texts) {
   $weekX = $resetX + $resetW + $metaGap
   $metaRight = if ($hasWeek) { $weekX + $weekW } else { $resetX + [math]::Max($resetW, $extraW) }
   $metaRight = [math]::Max($metaRight, ($resetX + $extraW))
-  $width = [math]::Max((Scale-HudDpiValue 400), ($metaRight + $padX))
+  $rightEdgeReserve = $toggleGap + $toggleBtnW + $padX
+  $anyExpanded = $false
+  if ($hasAnyAccounts -and $script:expandedAccountProvider) {
+    foreach ($row in $rows) {
+      if ([string]$row.Provider -eq [string]$script:expandedAccountProvider) { $anyExpanded = $true; break }
+    }
+  }
+  $minCardWidth = if ($anyExpanded) { Scale-HudDpiValue 456 } elseif ($hasAnyAccounts) { Scale-HudDpiValue 424 } else { Scale-HudDpiValue 400 }
+  $width = [math]::Max($minCardWidth, ($metaRight + $rightEdgeReserve))
   # Shift week/reset right if card hit minimum width so right edge stays balanced.
-  $extraShift = ($width - $padX) - $metaRight
+  $extraShift = ($width - $rightEdgeReserve) - $metaRight
   if ($extraShift -gt 0) {
     $resetX += $extraShift
     $weekX += $extraShift
   }
-  $height = ($rowCount * $rowH) + ($padY * 2) + $footerH
+  $toggleColX = $width - $padX - $toggleBtnW
+
+  $cursorY = $padY
+  $rowBlocks = @()
+  if ($rows.Count -eq 0) {
+    $cursorY += $rowH
+  } else {
+    foreach ($row in $rows) {
+      $blockY = $cursorY
+      $cursorY += $rowH
+      $acct = if ($row.Result) { $row.Result.accounts } else { $null }
+      $hasAcct = [bool]($acct -and $acct.supported)
+      $dropdownY = 0
+      $dropdownH = 0
+      $expanded = $false
+      if ($hasAcct -and $script:expandedAccountProvider -and [string]$script:expandedAccountProvider -eq [string]$row.Provider) {
+        $expanded = $true
+        $dropdownY = $cursorY + (Scale-HudDpiValue 2)
+        $acctItems = if ($acct.items) { @($acct.items) } else { @() }
+        $dropdownH = ($acctItems.Count * $acctItemH) + $acctActionsH + ($acctBoxPad * 2)
+        $cursorY = $dropdownY + $dropdownH + (Scale-HudDpiValue 6)
+      }
+      $rowBlocks += @{
+        Row = $row
+        Y = [int]$blockY
+        HasAccounts = $hasAcct
+        Expanded = $expanded
+        DropdownY = [int]$dropdownY
+        DropdownH = [int]$dropdownH
+      }
+    }
+  }
+  $height = $cursorY + $padY + $footerH
 
   return @{
     Width = [int]$width
@@ -1502,6 +1567,9 @@ function Get-HorizontalDetailCardLayout($Texts) {
     PadX = [int]$padX
     PadY = [int]$padY
     RowH = [int]$rowH
+    AcctItemH = [int]$acctItemH
+    AcctActionsH = [int]$acctActionsH
+    AcctBoxPad = [int]$acctBoxPad
     FooterH = [int]$footerH
     NameX = [int]$padX
     NameW = [int]$nameW
@@ -1514,6 +1582,10 @@ function Get-HorizontalDetailCardLayout($Texts) {
     ResetW = [int]$resetW
     WeekX = [int]$weekX
     WeekW = [int]$weekW
+    ToggleColX = [int]$toggleColX
+    ToggleBtnW = [int]$toggleBtnW
+    ToggleGap = [int]$toggleGap
+    Blocks = $rowBlocks
   }
 }
 
@@ -1555,16 +1627,17 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
   $layout = Get-HorizontalDetailCardLayout $Texts
   $nameFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 13), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
   $metaFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  $smallFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 11), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $footerFont = [System.Drawing.Font]::new("Segoe UI", [single](Scale-HudDpiValue 12), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $leftFlags = [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
   $rightFlags = [System.Windows.Forms.TextFormatFlags]::Right -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
   $centerFlags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
+  $script:detailPopupHitAreas = @()
 
   try {
-    $rows = if ($Texts -and $Texts.Rows -and $Texts.Rows.Count -gt 0) { $Texts.Rows } else { @() }
-    $idx = 0
-    foreach ($row in $rows) {
-      $y = $layout.PadY + ($idx * $layout.RowH)
+    foreach ($block in $layout.Blocks) {
+      $row = $block.Row
+      $y = $block.Y
       $parts = $row.Parts
       $running = [bool]$parts.Running
       $percent = $parts.Percent
@@ -1650,11 +1723,159 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
           [System.Windows.Forms.TextRenderer]::DrawText($Graphics, [string]$parts.WeekValue, $metaFont, $weekRect, $metaColor, $leftFlags)
         }
       } elseif ($parts.ExtraText) {
-        $extraW = [math]::Max(1, ($Width - $layout.PadX) - $layout.ResetX)
+        $extraRight = if ($layout.ToggleBtnW -gt 0) { $layout.ToggleColX - $layout.ToggleGap } else { $Width - $layout.PadX }
+        $extraW = [math]::Max(1, $extraRight - $layout.ResetX)
         $extraRect = [System.Drawing.Rectangle]::new($layout.ResetX, $y, $extraW, $layout.RowH)
         [System.Windows.Forms.TextRenderer]::DrawText($Graphics, [string]$parts.ExtraText, $metaFont, $extraRect, $metaColor, $rightFlags)
       }
-      $idx += 1
+
+      if ($block.HasAccounts) {
+        $acct = $row.Result.accounts
+        $acctItems = if ($acct.items) { @($acct.items) } else { @() }
+        $chevSize = Scale-HudDpiValue 20
+        $chevX = $layout.ToggleColX + [int](($layout.ToggleBtnW - $chevSize) / 2)
+        $chevY = $y + [int](($layout.RowH - $chevSize) / 2)
+        $chevBgFill = if ($block.Expanded) {
+          if ($lightCard) { [System.Drawing.Color]::FromArgb(224, 224, 234) } else { [System.Drawing.Color]::FromArgb(62, 62, 72) }
+        } else {
+          if ($lightCard) { [System.Drawing.Color]::FromArgb(236, 236, 242) } else { [System.Drawing.Color]::FromArgb(48, 48, 56) }
+        }
+        $chevPath = New-RoundedRectPath ([single]$chevX) ([single]$chevY) ([single]$chevSize) ([single]$chevSize) ([single](Scale-HudDpiValue 5))
+        $chevBrush = [System.Drawing.SolidBrush]::new($chevBgFill)
+        $chevPen = [System.Drawing.Pen]::new($(if ($block.Expanded) { $primaryColor } else { $metaColor }), [single]([math]::Max(1.3, (Scale-HudDpiValue 1.5))))
+        $chevPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+        $chevPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+        $chevPen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+        try {
+          $Graphics.FillPath($chevBrush, $chevPath)
+          $cx = $chevX + ($chevSize / 2.0)
+          $cy = $chevY + ($chevSize / 2.0)
+          $halfW = Scale-HudDpiValue 3.6
+          $halfH = Scale-HudDpiValue 2.0
+          if ($block.Expanded) {
+            $pts = @(
+              [System.Drawing.PointF]::new([single]($cx - $halfW), [single]($cy + $halfH)),
+              [System.Drawing.PointF]::new([single]$cx, [single]($cy - $halfH)),
+              [System.Drawing.PointF]::new([single]($cx + $halfW), [single]($cy + $halfH))
+            )
+          } else {
+            $pts = @(
+              [System.Drawing.PointF]::new([single]($cx - $halfW), [single]($cy - $halfH)),
+              [System.Drawing.PointF]::new([single]$cx, [single]($cy + $halfH)),
+              [System.Drawing.PointF]::new([single]($cx + $halfW), [single]($cy - $halfH))
+            )
+          }
+          $Graphics.DrawLines($chevPen, $pts)
+        } finally {
+          $chevBrush.Dispose()
+          $chevPen.Dispose()
+          $chevPath.Dispose()
+        }
+        $toggleHitRect = [System.Drawing.Rectangle]::new(($layout.ToggleColX - (Scale-HudDpiValue 4)), $y, ($layout.ToggleBtnW + (Scale-HudDpiValue 8)), $layout.RowH)
+        $script:detailPopupHitAreas += @{ Kind = "toggle"; Provider = [string]$row.Provider; Rect = $toggleHitRect }
+
+        if ($block.Expanded) {
+          $boxX = $layout.PadX
+          $boxW = $Width - ($layout.PadX * 2)
+          $boxPath = New-RoundedRectPath ([single]$boxX) ([single]$block.DropdownY) ([single]$boxW) ([single]$block.DropdownH) ([single](Scale-HudDpiValue 6))
+          $boxFill = if ($lightCard) { [System.Drawing.Color]::FromArgb(236, 236, 242) } else { [System.Drawing.Color]::FromArgb(28, 28, 33) }
+          $boxBorder = if ($lightCard) { [System.Drawing.Color]::FromArgb(210, 210, 220) } else { [System.Drawing.Color]::FromArgb(58, 58, 66) }
+          $boxBrush = [System.Drawing.SolidBrush]::new($boxFill)
+          $boxPen = [System.Drawing.Pen]::new($boxBorder, 1.0)
+          try {
+            $Graphics.FillPath($boxBrush, $boxPath)
+            $Graphics.DrawPath($boxPen, $boxPath)
+          } finally {
+            $boxBrush.Dispose()
+            $boxPen.Dispose()
+            $boxPath.Dispose()
+          }
+
+          $itemY = $block.DropdownY + $layout.AcctBoxPad
+          $btnW = Scale-HudDpiValue 48
+          $btnH = Scale-HudDpiValue 18
+          $innerPad = Scale-HudDpiValue 10
+          $btnGap = Scale-HudDpiValue 16
+          $groupGap = Scale-HudDpiValue 12
+          $pairGap = Scale-HudDpiValue 3
+          $lblW = Scale-HudDpiValue 15
+          $pctColW = Scale-HudDpiValue 30
+          $resetColW = Scale-HudDpiValue 38
+
+          $btnX = $boxX + $boxW - $btnW - $innerPad
+          $wkPctX = $btnX - $btnGap - $pctColW
+          $wkLblX = $wkPctX - $pairGap - $lblW
+          $resetColX = $wkLblX - $groupGap - $resetColW
+          $fhPctX = $resetColX - (Scale-HudDpiValue 6) - $pctColW
+          $fhLblX = $fhPctX - $pairGap - $lblW
+          $nameColX = $boxX + $innerPad
+          $nameColW = [math]::Max(1, ($fhLblX - $groupGap - $nameColX))
+
+          $switchLabel = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "Switch" "전환" } else { "Switch" }
+          $activeLabel = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "Active" "사용중" } else { "Active" }
+          $ellipsisFlags = $leftFlags -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis
+          foreach ($acc in $acctItems) {
+            $fhPct = if ($acc.fiveHour -and $null -ne $acc.fiveHour.remainingPercent) { "$([int]$acc.fiveHour.remainingPercent)%" } else { "--%" }
+            $fhReset = Get-AccountWindowResetText $acc.fiveHour
+            $hasWk = [bool]($acc.weekly -and $null -ne $acc.weekly.remainingPercent)
+            $wkPct = if ($hasWk) { "$([int]$acc.weekly.remainingPercent)%" } else { "--%" }
+            $accName = if ($acc.label) { [string]$acc.label } else { [string]$acc.compactLabel }
+            $rowColor = if ($acc.active) { $primaryColor } else { $metaColor }
+            $fhColor = if ($acc.fiveHour -and $null -ne $acc.fiveHour.remainingPercent) {
+              $pctVal = [int]$acc.fiveHour.remainingPercent
+              if (-not $acc.active) { $metaColor }
+              elseif ($pctVal -le 20) { if ($lightCard) { [System.Drawing.Color]::FromArgb(220, 38, 38) } else { [System.Drawing.Color]::FromArgb(255, 69, 58) } }
+              elseif ($pctVal -le 40) { if ($lightCard) { [System.Drawing.Color]::FromArgb(217, 119, 6) } else { [System.Drawing.Color]::FromArgb(255, 159, 10) } }
+              else { $primaryColor }
+            } else { $metaColor }
+
+            $nameColRect = [System.Drawing.Rectangle]::new($nameColX, $itemY, $nameColW, $layout.AcctItemH)
+            $fhLblRect = [System.Drawing.Rectangle]::new($fhLblX, $itemY, $lblW, $layout.AcctItemH)
+            $fhPctRect = [System.Drawing.Rectangle]::new($fhPctX, $itemY, $pctColW, $layout.AcctItemH)
+            $resetColRect = [System.Drawing.Rectangle]::new($resetColX, $itemY, $resetColW, $layout.AcctItemH)
+            $wkLblRect = [System.Drawing.Rectangle]::new($wkLblX, $itemY, $lblW, $layout.AcctItemH)
+            $wkPctRect = [System.Drawing.Rectangle]::new($wkPctX, $itemY, $pctColW, $layout.AcctItemH)
+
+            [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $accName, $smallFont, $nameColRect, $rowColor, $ellipsisFlags)
+            [System.Windows.Forms.TextRenderer]::DrawText($Graphics, "5h", $smallFont, $fhLblRect, $metaColor, $leftFlags)
+            [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $fhPct, $smallFont, $fhPctRect, $fhColor, $rightFlags)
+            if ($fhReset) {
+              [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $fhReset, $smallFont, $resetColRect, $metaColor, $leftFlags)
+            }
+            if ($hasWk) {
+              [System.Windows.Forms.TextRenderer]::DrawText($Graphics, "7d", $smallFont, $wkLblRect, $metaColor, $leftFlags)
+              [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $wkPct, $smallFont, $wkPctRect, $metaColor, $rightFlags)
+            }
+
+            $btnY = $itemY + [int](($layout.AcctItemH - $btnH) / 2)
+            $btnRect = [System.Drawing.Rectangle]::new($btnX, $btnY, $btnW, $btnH)
+            if ($acc.active) {
+              $activeColor = if ($lightCard) { [System.Drawing.Color]::FromArgb(22, 163, 74) } else { [System.Drawing.Color]::FromArgb(48, 209, 88) }
+              [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $activeLabel, $smallFont, $btnRect, $activeColor, $centerFlags)
+            } elseif ($acc.stored) {
+              $pillPath = New-RoundedRectPath ([single]$btnX) ([single]$btnY) ([single]$btnW) ([single]$btnH) ([single](Scale-HudDpiValue 4))
+              $pillFill = if ($lightCard) { [System.Drawing.Color]::FromArgb(222, 222, 232) } else { [System.Drawing.Color]::FromArgb(62, 62, 72) }
+              $pillBrush = [System.Drawing.SolidBrush]::new($pillFill)
+              try { $Graphics.FillPath($pillBrush, $pillPath) } finally { $pillBrush.Dispose(); $pillPath.Dispose() }
+              [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $switchLabel, $smallFont, $btnRect, $primaryColor, $centerFlags)
+              $script:detailPopupHitAreas += @{ Kind = "switch"; Provider = [string]$row.Provider; AccountId = [string]$acc.id; Rect = $btnRect }
+            }
+            $itemY += $layout.AcctItemH
+          }
+
+          $addText = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "+ Add account" "+ 계정 추가" } else { "+ Add account" }
+          $refText = if (Get-Command Get-HudUiText -ErrorAction SilentlyContinue) { Get-HudUiText "Refresh" "새로고침" } else { "Refresh" }
+          $addRect = [System.Drawing.Rectangle]::new(($boxX + $innerPad), $itemY, (Scale-HudDpiValue 110), $layout.AcctActionsH)
+          $refRect = [System.Drawing.Rectangle]::new(($boxX + $boxW - (Scale-HudDpiValue 74) - $innerPad), $itemY, (Scale-HudDpiValue 74), $layout.AcctActionsH)
+          $actionColor = if ($lightCard) { [System.Drawing.Color]::FromArgb(37, 99, 235) } else { [System.Drawing.Color]::FromArgb(96, 165, 250) }
+          [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $addText, $smallFont, $addRect, $actionColor, $leftFlags)
+          $script:detailPopupHitAreas += @{ Kind = "add"; Provider = [string]$row.Provider; Rect = $addRect }
+          if ($acctItems.Count -gt 0) {
+            [System.Windows.Forms.TextRenderer]::DrawText($Graphics, $refText, $smallFont, $refRect, $metaColor, $rightFlags)
+            $script:detailPopupHitAreas += @{ Kind = "refresh"; Provider = [string]$row.Provider; Rect = $refRect }
+          }
+        }
+      }
     }
 
     $divY = $Height - $layout.FooterH
@@ -1675,6 +1896,7 @@ function Draw-HorizontalDetailCard($Graphics, [int]$Width, [int]$Height, $Texts)
   } finally {
     $nameFont.Dispose()
     $metaFont.Dispose()
+    $smallFont.Dispose()
     $footerFont.Dispose()
   }
 }

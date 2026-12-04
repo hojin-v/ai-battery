@@ -143,11 +143,13 @@ ai-battery hud
 | --- | --- |
 | 사용량을 터미널에서 계속 확인 | `ai-battery --watch 2` |
 | 특정 도구만 확인 | `ai-battery --watch --provider gemini` |
+| 멀티 계정 관리·전환 (Gemini/agy) | `ai-battery acc` · `ai-battery acc add --login` · `ai-battery acc use 1` |
+| 표시 언어 수동 설정 | `ai-battery lang ko` · `ai-battery lang en` · `ai-battery lang auto` |
 | JSON 출력 | `ai-battery --json` |
 | 설치·연동 진단 | `ai-battery doctor` |
-| 도움말·상세 옵션 | `ai-battery -h` · `ai-battery setup --help` · `ai-battery hud --help` |
+| 도움말·상세 옵션 | `ai-battery -h` · `ai-battery acc --help` · `ai-battery hud --help` |
 
-안내는 한국어·영어를 지원하고 시스템 표시 언어를 따릅니다. 직접 선택하려면 `LANGUAGE=ko ai-battery -h` 또는 `LANGUAGE=en ai-battery -h`를 사용하세요.
+안내는 한국어·영어를 지원하고 기본적으로 시스템 표시 언어를 따릅니다. CLI·TUI·HUD 언어를 직접 지정하려면 `ai-battery lang ko` / `ai-battery lang en` / `ai-battery lang auto`를 사용하세요.
 
 ## 업데이트
 

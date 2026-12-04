@@ -243,6 +243,14 @@ function Get-CurrentHudSnapshot($Snapshot) {
 }
 
 function ConvertTo-HudTexts($Snapshot) {
+  if ($Snapshot -and $Snapshot.PSObject.Properties["language"]) {
+    $snapLang = ([string]$Snapshot.language).Trim().ToLowerInvariant()
+    if ($snapLang -eq "ko" -or $snapLang -eq "en") {
+      $script:hudLanguage = $snapLang
+    } elseif ($snapLang -eq "auto") {
+      $script:hudLanguage = Get-HudUiLanguage
+    }
+  }
   $codex = Get-Provider $Snapshot "codex"
   $claude = Get-Provider $Snapshot "claude"
   $antigravity = Get-Provider $Snapshot "antigravity"

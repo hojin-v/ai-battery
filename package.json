@@ -1,6 +1,6 @@
 {
   "name": "ai-battery",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Tiny terminal battery meter for local Codex, Claude Code and Gemini CLI usage.",
   "type": "module",
   "keywords": [
@@ -24,6 +24,7 @@
   },
   "files": [
     "bin/ai-battery.js",
+    "bin/ai-battery-agy-supervisor.js",
     "bin/codex-wrapper.sh",
     "bin/codex-wrapper-win.cjs",
     "bin/ai-battery-run",
@@ -61,7 +62,7 @@
     "smoke:codex-fullscreen-win": "node ./scripts/windows-codex-fullscreen-check.mjs",
     "smoke:wsl-win": "bash ./scripts/wsl-windows-rowpty-smoke.sh",
     "smoke:linux": "node ./scripts/linux-gnome-menu-check.mjs",
-    "check": "node --check ./bin/ai-battery.js && node --check ./bin/ai-battery-hud.js && node --check ./bin/ai-battery-run-win.js && node --check ./bin/ai-battery-tmux.js && node --check ./bin/terminal-compositor.js && node --check ./lib/cli.js && node --check ./lib/core/atomic-rename.js && node --check ./lib/core/cli-help.js && node --check ./lib/core/cli-messages.js && node --check ./lib/core/cli-output.js && node --check ./lib/core/cli-wrappers.js && node --check ./lib/core/config-editor.js && node --check ./lib/core/diagnostics.js && node --check ./lib/core/display-config.js && node --check ./lib/core/integration-files.js && node --check ./lib/core/shared-bar.js && node --check ./lib/core/terminal.js && node --check ./lib/core/tmux-status.js && node --check ./lib/core/uninstall.js && node --check ./lib/core/usage-store.js && node --check ./lib/providers/antigravity.js && node --check ./lib/hud/launcher.js && node --check ./lib/platforms/process-scanner.js && node --check ./lib/platforms/windows/codex-runner.js && node --check ./lib/platforms/windows/hud-launcher.js && node --check ./lib/platforms/windows/shared-bar-platform.js && node --check ./lib/platforms/windows/wt-bar.js && node --check ./lib/platforms/windows/wt-fragment.js && node --check ./lib/platforms/windows/wt-keybinding.js && node --check ./lib/platforms/linux/hud.js && node --check ./lib/platforms/linux/panel.js && node --check ./lib/platforms/linux/rail.js && node --check ./lib/platforms/linux/panel-snapshot.js && node --check ./lib/platforms/linux/gnome.js && node --check ./lib/platforms/linux/gnome-control.js && node --check ./lib/platforms/linux/gnome-extension/extension.js && node --test",
+    "check": "node --check ./bin/ai-battery.js && node --check ./bin/ai-battery-agy-supervisor.js && node --check ./bin/ai-battery-hud.js && node --check ./bin/ai-battery-run-win.js && node --check ./bin/ai-battery-tmux.js && node --check ./bin/terminal-compositor.js && node --check ./lib/cli.js && node --check ./lib/accounts/cli-handler.js && node --check ./lib/accounts/picker.js && node --check ./lib/accounts/quota.js && node --check ./lib/accounts/render.js && node --check ./lib/accounts/service.js && node --check ./lib/accounts/session-ipc.js && node --check ./lib/accounts/token.js && node --check ./lib/accounts/vault.js && node --check ./lib/platforms/keyring.js && node --check ./lib/core/atomic-rename.js && node --check ./lib/core/cli-help.js && node --check ./lib/core/cli-messages.js && node --check ./lib/core/cli-output.js && node --check ./lib/core/cli-wrappers.js && node --check ./lib/core/config-editor.js && node --check ./lib/core/diagnostics.js && node --check ./lib/core/display-config.js && node --check ./lib/core/integration-files.js && node --check ./lib/core/shared-bar.js && node --check ./lib/core/terminal.js && node --check ./lib/core/tmux-status.js && node --check ./lib/core/uninstall.js && node --check ./lib/core/usage-store.js && node --check ./lib/providers/antigravity.js && node --check ./lib/hud/launcher.js && node --check ./lib/platforms/process-scanner.js && node --check ./lib/platforms/windows/codex-runner.js && node --check ./lib/platforms/windows/hud-launcher.js && node --check ./lib/platforms/windows/shared-bar-platform.js && node --check ./lib/platforms/windows/wt-bar.js && node --check ./lib/platforms/windows/wt-fragment.js && node --check ./lib/platforms/windows/wt-keybinding.js && node --check ./lib/platforms/linux/hud.js && node --check ./lib/platforms/linux/panel.js && node --check ./lib/platforms/linux/rail.js && node --check ./lib/platforms/linux/panel-snapshot.js && node --check ./lib/platforms/linux/gnome.js && node --check ./lib/platforms/linux/gnome-control.js && node --check ./lib/platforms/linux/gnome-extension/extension.js && node --test",
     "test": "node --test"
   },
   "engines": {
