@@ -1119,3 +1119,74 @@ test("PaneContext TriggerAttach preserves newly focused split pane and avoids pa
   assert.match(body, /livePanes\.Count > beforePaneCount/);
   assert.match(body, /desired\.SetFocus\(\)/);
 });
+
+test("single-pane tab never triggers auto-attach or hides bar even with stale sibling sessions, and orphaned hooks do not register", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-single-pane-guard-"));
+  try {
+    const env = { AI_BATTERY_STATE_DIR: root, AI_BATTERY_SPLIT_BAR: "auto" };
+    const sharedRoot = path.join(root, "shared-bars");
+    const tab = { window: 888, tab: "tab-codex" };
+    // Pre-populate stale/cross-tab sessions in the same tab directory.
+    registerAiSession({ root: sharedRoot, context: { ...tab, console: 101, ownerPid: 5001 }, provider: "antigravity", persistentOwner: false });
+    registerAiSession({ root: sharedRoot, context: { ...tab, console: 102, ownerPid: 5002 }, provider: "antigravity", persistentOwner: false });
+
+    let triggerCalls = 0;
+    const decision = paneUsageDecision("codex", {
+      env,
+      platform: "win32",
+      resolveContext: () => ({
+        ...tab,
+        console: 202,
+        ownerPid: 6001,
+        persistentOwner: true,
+        foreground: true,
+        paneCount: 1
+      }),
+      resolveTrigger: () => ({ key: "f24", vk: 0x87 }),
+      triggerAttach: () => { triggerCalls += 1; return true; },
+      isAlive: () => true
+    });
+    assert.equal(decision.showUsage, true);
+    assert.equal(Boolean(decision.attaching), false);
+    assert.equal(triggerCalls, 0);
+
+    // Orphaned hook processes must never register into a tab's sessions/.
+    const orphanTab = { window: 889, tab: "tab-orphan" };
+    paneUsageDecision("antigravity", {
+      env,
+      platform: "win32",
+      resolveContext: () => ({
+        ...orphanTab,
+        console: 303,
+        ownerPid: 7001,
+        persistentOwner: false,
+        orphaned: true,
+        foreground: true,
+        paneCount: 1
+      }),
+      resolveTrigger: () => ({ key: "f24", vk: 0x87 }),
+      triggerAttach: () => { triggerCalls += 1; return true; },
+      isAlive: () => true
+    });
+    assert.equal(listActiveAiSessions({ root: sharedRoot, context: orphanTab, isAlive: () => true }).length, 0);
+
+    // Consecutive unfulfilled auto-attach triggers back off exponentially and reset on lease claim.
+    const backoffTab = { window: 890, tab: "tab-backoff" };
+    const sessions = [
+      { console: 1, ownerPid: 9001 },
+      { console: 2, ownerPid: 9002 }
+    ];
+    const t1 = claimAutoAttachTrigger({ root: sharedRoot, context: backoffTab, activeSessions: sessions, now: 10000, cooldownMs: 4000, isAlive: () => true });
+    assert.equal(t1.shouldTrigger, true);
+    const t2 = claimAutoAttachTrigger({ root: sharedRoot, context: backoffTab, activeSessions: sessions, now: 14500, cooldownMs: 4000, isAlive: () => true });
+    assert.equal(t2.shouldTrigger, true);
+    // After 2nd attempt, cooldown doubles to 8000ms so +5000ms is still suppressed.
+    const t3Blocked = claimAutoAttachTrigger({ root: sharedRoot, context: backoffTab, activeSessions: sessions, now: 19500, cooldownMs: 4000, isAlive: () => true });
+    assert.equal(t3Blocked.shouldTrigger, false);
+    assert.equal(t3Blocked.reason, "cooldown");
+    const t3Allowed = claimAutoAttachTrigger({ root: sharedRoot, context: backoffTab, activeSessions: sessions, now: 23000, cooldownMs: 4000, isAlive: () => true });
+    assert.equal(t3Allowed.shouldTrigger, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

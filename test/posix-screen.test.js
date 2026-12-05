@@ -114,3 +114,70 @@ test("POSIX real PTY stays interactive with one Korean status row across repeate
     assert.equal(rows(terminal)[4], "input:6");
   } finally { terminal.dispose(); }
 });
+
+test("POSIX bottom bar restores immediately after alt-screen and ED screen clears and never drops throttled dirty draws", { skip: !available }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-erase-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // 1. Unit check: throttled draw() returns False so callers keep screen_dirty armed.
+  const throttleCheck = spawnSync("python3", ["-c", [
+    "import runpy, sys, time",
+    "ns = runpy.run_path(sys.argv[1], run_name='throttle_test')",
+    "st = ns['StatusLine'](3600, '8', 'all', 2, 'codex')",
+    "st.cols, st.rows, st.text = 80, 12, 'Codex 40%'",
+    "st.refresh = lambda force=False: False",
+    "st.last_draw = time.monotonic()",
+    "assert st.draw(False, dirty=True) is False",
+    "st.last_draw = 0",
+    "assert st.draw(False, dirty=True) is True"
+  ].join("\n"), runner], { encoding: "utf8", timeout: 5000 });
+  assert.equal(throttleCheck.status, 0, throttleCheck.stderr);
+
+  // 2. Real PTY check: child enters alt-screen and clears with CSI J inside ?2026h/?2026l (like Codex).
+  const meter = path.join(root, "meter.py");
+  fs.writeFileSync(meter, "#!/usr/bin/env python3\nprint('Codex 88% │ 5h 04:00')\n", { mode: 0o755 });
+  const child = [
+    "import os, time",
+    "os.write(1, b'\\x1b[?2026h\\x1b[?1049h\\x1b[1;1H\\x1b[J\\x1b[1;1HCODEX_FRAME_1\\x1b[?2026l')",
+    "time.sleep(0.04)",
+    "os.write(1, b'\\x1b[?2026h\\x1b[1;1H\\x1b[J\\x1b[1;1HCODEX_FRAME_2\\x1b[?2026l')",
+    "time.sleep(0.35)"
+  ].join("\n");
+  const driver = [
+    "import errno, fcntl, os, pty, select, struct, subprocess, sys, termios, time",
+    "master, slave = pty.openpty()",
+    "fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 80, 0, 0))",
+    "proc = subprocess.Popen([sys.executable, sys.argv[1], '--interval', '0.5', '--', sys.executable, '-c', sys.argv[2]], stdin=slave, stdout=slave, stderr=slave)",
+    "os.close(slave)",
+    "out = bytearray()",
+    "deadline = time.monotonic() + 8",
+    "try:",
+    "    while time.monotonic() < deadline:",
+    "        if select.select([master], [], [], 0.05)[0]:",
+    "            try: chunk = os.read(master, 65536)",
+    "            except OSError as e:",
+    "                if e.errno == errno.EIO: break",
+    "                raise",
+    "            if not chunk: break",
+    "            out.extend(chunk)",
+    "        elif proc.poll() is not None: break",
+    "    proc.wait(timeout=2)",
+    "    sys.stdout.buffer.write(bytes(out))",
+    "finally:",
+    "    if proc.poll() is None: proc.kill(); proc.wait()",
+    "    os.close(master)"
+  ].join("\n");
+  const res = spawnSync("python3", ["-c", driver, runner, child], {
+    env: { ...process.env, AI_BATTERY_BIN: meter, AI_BATTERY_BAR_POSITION: "bottom", AI_BATTERY_TMUX: "row", TMUX: "" },
+    timeout: 10000
+  });
+  assert.equal(res.status, 0, `${res.error || ""}\n${res.stderr}`);
+  const raw = res.stdout.toString("utf8");
+  const beforeClear = raw.slice(0, raw.lastIndexOf("\x1b[2K"));
+  const terminal = new Terminal({ cols: 80, rows: 12, allowProposedApi: true });
+  try {
+    await write(terminal, beforeClear);
+    assert.equal(rows(terminal)[0], "CODEX_FRAME_2");
+    assert.match(rows(terminal)[11], /Codex 88%|AI Battery starting/);
+  } finally { terminal.dispose(); }
+});

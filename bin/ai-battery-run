@@ -33,6 +33,8 @@ ANSI_RE = re.compile(
     r"|[PX^_][\s\S]*?(?:\x1b\\|$)|[ -/]*[@-~]))"
 )
 SGR_RE = re.compile(r"\x1b\[[0-9:;]*m")
+CLEAR_SCREEN_RE = re.compile(rb"\x1b(?:c|\[[0-?]*[023]?J|\[\?1049[hl])")
+SYNC_OUTPUT_RE = re.compile(rb"\x1b\[\?2026([hl])")
 
 
 def battery_command_base():
@@ -714,6 +716,7 @@ class StatusLine:
     def _write_row(self, line):
         row = self._status_row()
         payload = (
+            "\x1b[?2026h"
             "\x1b7"
             "\x1b[0m"
             f"\x1b[{row};1H"
@@ -722,6 +725,7 @@ class StatusLine:
             "\x1b[K"
             "\x1b[0m"
             "\x1b8"
+            "\x1b[?2026l"
         )
         os.write(sys.stdout.fileno(), payload.encode("utf-8", errors="replace"))
 
@@ -742,14 +746,15 @@ class StatusLine:
     def draw(self, force=False, dirty=False):
         now = time.monotonic()
         if not force and now - self.last_draw < 0.15:
-            return
+            return False
         self.refresh(force)
         line = self._render_raw_line()
         if not force and not dirty and line == self.last_line:
-            return
+            return True
         self.last_draw = now
         self.last_line = line
         self._write_row(line)
+        return True
 
     def clear(self):
         row = self._status_row()
@@ -1014,6 +1019,9 @@ def main():
             else:
                 status.draw(True)
         screen_dirty = False
+        row_erased = False
+        in_sync_output = False
+        sync_started_at = 0.0
         last_child_output = 0.0
 
         while True:
@@ -1063,7 +1071,7 @@ def main():
                         os.write(sys.stdout.fileno(), data)
                 break
 
-            timeout = 0.05 if screen_dirty else min(0.1, max(0.01, status.seconds_until_refresh()))
+            timeout = 0.02 if row_erased else (0.05 if screen_dirty else min(0.1, max(0.01, status.seconds_until_refresh())))
             if shared_bar.enabled and shared_bar.proc is None and shared_bar.next_poll <= time.monotonic():
                 timeout = 0.0
             watch_fds = [master_fd, sys.stdin.fileno()]
@@ -1096,8 +1104,24 @@ def main():
                     compositor.drain_output(master_fd)
                 else:
                     os.write(sys.stdout.fileno(), data)
-                    screen_dirty = True
-                    last_child_output = time.monotonic()
+                    now_out = time.monotonic()
+                    if b"\x1b[?2026" in data:
+                        for match in SYNC_OUTPUT_RE.finditer(data):
+                            if match.group(1) == b"h":
+                                if not in_sync_output:
+                                    sync_started_at = now_out
+                                in_sync_output = True
+                            else:
+                                in_sync_output = False
+                    if CLEAR_SCREEN_RE.search(data):
+                        row_erased = True
+                    if shared_bar.show_usage and row_erased and not in_sync_output:
+                        status.draw_cached()
+                        row_erased = False
+                        screen_dirty = False
+                    else:
+                        screen_dirty = True
+                        last_child_output = now_out
 
             if sys.stdin.fileno() in readable:
                 data = os.read(sys.stdin.fileno(), 8192)
@@ -1132,13 +1156,20 @@ def main():
                     compositor.drain_output(master_fd)
                 else:
                     now = time.monotonic()
-                    if screen_dirty and (now - last_child_output >= 0.05 or now - status.last_draw >= 0.75):
-                        status.draw(False, dirty=True)
+                    if in_sync_output and (now - sync_started_at >= 0.1):
+                        in_sync_output = False
+                    if row_erased and not in_sync_output:
+                        status.draw_cached()
+                        row_erased = False
                         screen_dirty = False
-                    elif status.refresh_due():
+                    elif screen_dirty and not in_sync_output and (now - last_child_output >= 0.05 or now - status.last_draw >= 0.75):
+                        if status.draw(False, dirty=True):
+                            screen_dirty = False
+                    elif status.refresh_due() and not in_sync_output:
                         status.draw(False)
             else:
                 screen_dirty = False
+                row_erased = False
     finally:
         shared_bar.cleanup()
         status.close()
