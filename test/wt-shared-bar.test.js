@@ -170,7 +170,7 @@ test("WT JSON Fragment registers hidden bar profile, root-split multipleActions,
     assert.equal(attach.command.actions[0].action, "moveFocus");
     assert.equal(attach.command.actions[0].direction, "parent");
     assert.ok(attach.command.actions.some(a => a.action === "splitPane" && a.split === "down" && a.size === 0.2 && a.profile === WT_BAR_PROFILE_NAME));
-    assert.equal(attach.command.actions.filter(a => a.action === "resizePane" && a.direction === "down").length, 4);
+    assert.equal(attach.command.actions.filter(a => a.action === "resizePane" && a.direction === "down").length, 3);
     assert.equal(attach.command.actions.at(-1).action, "moveFocus");
     assert.equal(attach.command.actions.at(-1).direction, "up");
 
@@ -1019,7 +1019,7 @@ test("WT fragment placement (top/left/right/bottom), Ubuntu fragment theme match
     const topSplit = topFrag.actions[0].command.actions.find(a => a.action === "splitPane");
     assert.equal(topSplit.split, "up");
     assert.equal(topSplit.size, 0.8);
-    assert.equal(topFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "up").length, 4);
+    assert.equal(topFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "up").length, 3);
     assert.deepEqual(topFrag.actions[0].command.actions.at(-1), { action: "moveFocus", direction: "down" });
 
     const leftFrag = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "left" });
@@ -1050,6 +1050,17 @@ test("WT fragment placement (top/left/right/bottom), Ubuntu fragment theme match
     const left2560 = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "left", windowClientWidth: 2560, windowDpi: 96 });
     const sLeft2560 = left2560.actions[0].command.actions.find(a => a.action === "splitPane").size;
     assert.ok(Math.abs(((1 - sLeft2560 - 0.05) * 2560) - 73) <= 3);
+
+    // Dynamic windowClientHeight + DPI keeps horizontal bottom/top bars crisp (~36 DIPs = 1 full row) across 1080p, 1440p, and 200% HiDPI.
+    const bot1440 = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "bottom", windowClientHeight: 1390, windowDpi: 96 });
+    const sBot1440 = bot1440.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    assert.ok(Math.abs(((sBot1440 - 0.15) * 1350) - 36) <= 3);
+    const botHidpi = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "bottom", windowClientHeight: 2080, windowDpi: 192 });
+    const sBotHidpi = botHidpi.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    assert.ok(Math.abs(((sBotHidpi - 0.15) * 2000) - 72) <= 4);
+    const top1440 = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "top", windowClientHeight: 1390, windowDpi: 96 });
+    const sTop1440 = top1440.actions[0].command.actions.find(a => a.action === "splitPane").size;
+    assert.ok(Math.abs(((1 - sTop1440 - 0.15) * 1350) - 36) <= 3);
 
     // 2. Fragment updateWtFragmentPosition switches an installed fragment cleanly
     const env = { LOCALAPPDATA: root };

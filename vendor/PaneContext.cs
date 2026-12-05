@@ -1115,6 +1115,7 @@ internal static class PaneContext
                     Rect clientRect;
                     bool hasClientRect = GetClientRect(target, out clientRect);
                     int clientWidth = hasClientRect ? Math.Max(0, clientRect.Right - clientRect.Left) : 0;
+                    int clientHeight = hasClientRect ? Math.Max(0, clientRect.Bottom - clientRect.Top) : 0;
                     uint dpi = 96;
                     try { uint d = GetDpiForWindow(target); if (d >= 72) dpi = d; } catch { }
                     result = "{\"window\":" + hwnd +
@@ -1122,6 +1123,7 @@ internal static class PaneContext
                         "\",\"paneCount\":" + paneCount +
                         ",\"foreground\":" + (GetForegroundWindow() == target ? "true" : "false") +
                         ",\"clientWidth\":" + clientWidth +
+                        ",\"clientHeight\":" + clientHeight +
                         ",\"dpi\":" + dpi + "}";
                 }
             }
