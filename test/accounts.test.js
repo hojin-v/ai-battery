@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { parseAgyCredential, syncAgySettingsGcp } from "../lib/accounts/token.js";
+import { deriveAccountUsageKey, parseAgyCredential, syncAgySettingsGcp } from "../lib/accounts/token.js";
 import { createVaultCipher } from "../lib/accounts/vault.js";
 import { parseAgyUsageJson, parseQuotaSummaryApi, resolvePlanFromCodeAssist } from "../lib/accounts/quota.js";
 import { createAccountService } from "../lib/accounts/service.js";
@@ -628,4 +628,119 @@ test("uninstall on Windows/macOS with OS keyring cleans redundant plaintext toke
   assert.equal(fs.existsSync(f.tokenFile), false);
   assert.equal(fs.existsSync(path.join(f.dataDir, "accounts")), false);
   assert.equal(parseAgyCredential(Buffer.from(keyringSecret, "utf8")).email, "active@example.com");
+});
+
+test("cross-OS Windows and WSL share Gemini usage for same email even when refresh tokens produce different accountIds", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-cross-os-acct-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sharedUsageDir = path.join(root, "shared-usage");
+  fs.mkdirSync(sharedUsageDir, { recursive: true });
+
+  const makeSide = (side, refreshToken) => {
+    const home = path.join(root, side, "home");
+    const stateDir = path.join(root, side, "state");
+    const dataDir = path.join(root, side, "data");
+    const tokenFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    // Real agy credentials omit JWT id_token/sub and only store id_token_email.
+    const raw = JSON.stringify({
+      token: {
+        access_token: `at-${side}`,
+        token_type: "Bearer",
+        refresh_token: refreshToken,
+        expiry: "2099-01-01T00:00:00Z"
+      },
+      auth_method: "consumer",
+      id_token_email: "shared-user@example.com",
+      user_tier: "g1-pro-tier"
+    });
+    fs.writeFileSync(tokenFile, raw, { mode: 0o600 });
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      AI_BATTERY_STATE_DIR: stateDir,
+      AI_BATTERY_DATA_DIR: dataDir,
+      AI_BATTERY_SHARED_USAGE_STATE_DIR: sharedUsageDir,
+      AI_BATTERY_ACCOUNT_STORAGE: "file",
+      AI_BATTERY_DISABLE_PLAN_FETCH: "1",
+      AI_BATTERY_NO_UPDATE_CHECK: "1",
+      AI_BATTERY_COLUMNS: "120"
+    };
+    const run = (args, input) => spawnSync(process.execPath, [CLI, ...args], {
+      env,
+      input: input === undefined ? undefined : (typeof input === "string" ? input : JSON.stringify(input)),
+      encoding: "utf8",
+      timeout: 10000
+    });
+    return { home, stateDir, dataDir, tokenFile, env, run };
+  };
+
+  const wsl = makeSide("wsl", "rt-wsl-unique-token");
+  const win = makeSide("windows", "rt-windows-different-token");
+
+  const addWsl = wsl.run(["acc", "add", "--json"]);
+  assert.equal(addWsl.status, 0, addWsl.stderr + addWsl.stdout);
+  const addWin = win.run(["acc", "add", "main", "--json"]);
+  assert.equal(addWin.status, 0, addWin.stderr + addWin.stdout);
+
+  const wslAccount = JSON.parse(addWsl.stdout).account;
+  const winAccount = JSON.parse(addWin.stdout).account;
+  assert.notEqual(wslAccount.id, winAccount.id, "separate refresh tokens without sub produce distinct local IDs");
+  assert.equal(deriveAccountUsageKey(wslAccount), deriveAccountUsageKey(winAccount), "usageKey matches across OSes");
+
+  // WSL receives fresh live statusLine usage (94% 5h, 4% 7d).
+  const cap = wsl.run(["capture-antigravity", "--silent"], {
+    session_id: "s-wsl",
+    model: { id: "Gemini 4 Neon (High)" },
+    quota: {
+      "gemini-5h": { remaining_fraction: 0.94, reset_in_seconds: 14000 },
+      "gemini-weekly": { remaining_fraction: 0.04, reset_in_seconds: 300000 }
+    }
+  });
+  assert.equal(cap.status, 0, cap.stderr);
+
+  // Windows side (with different local accountId) must immediately read WSL's live 94% / 4% usage!
+  const winJson = win.run(["--provider", "gemini", "--json"]);
+  assert.equal(winJson.status, 0, winJson.stderr);
+  const winRow = JSON.parse(winJson.stdout).results[0];
+  assert.equal(winRow.ok, true);
+  assert.equal(winRow.percentRemaining, 94);
+  assert.equal(winRow.secondary.remainingPercent, 4);
+  assert.equal(winRow.accounts.items[0].fiveHour.remainingPercent, 94);
+  assert.equal(winRow.accounts.items[0].weekly.remainingPercent, 4);
+  assert.equal(winRow.accounts.items[0].stale, false);
+
+  // Privacy invariant: plaintext email must never appear in shared usage files.
+  for (const name of fs.readdirSync(sharedUsageDir)) {
+    if (name.endsWith(".json")) {
+      const content = fs.readFileSync(path.join(sharedUsageDir, name), "utf8");
+      assert.equal(content.includes("shared-user@example.com"), false, `plaintext email leaked in ${name}`);
+    }
+  }
+
+  // A stale/failed refresh written for Windows local ID must never clobber the fresh shared usageKey reading.
+  const winService = createAccountService({
+    homePath: (...parts) => path.join(win.home, ...parts),
+    stateDir: () => win.stateDir,
+    usageStateDir: () => sharedUsageDir,
+    dataDir: () => win.dataDir,
+    env: win.env,
+    noKeyring: true
+  });
+  winService.getQuotaStore().put(winAccount.id, {
+    fiveHour: { remainingPercent: 56, resetsAt: "2020-01-01T00:00:00.000Z", group: "Gemini Models" },
+    weekly: { remainingPercent: 14, resetsAt: "2099-01-01T00:00:00.000Z", group: "Gemini Models" },
+    groups: [],
+    quotas: [],
+    plan: "Pro",
+    updatedAt: "2020-01-01T00:00:00.000Z",
+    stale: true,
+    error: "Please sign in"
+  }, { usageKey: deriveAccountUsageKey(winAccount) });
+
+  const afterFail = winService.listAccounts();
+  assert.equal(afterFail.accounts[0].fiveHour.remainingPercent, 94);
+  assert.equal(afterFail.accounts[0].weekly.remainingPercent, 4);
+  assert.equal(afterFail.accounts[0].stale, false);
 });

@@ -313,6 +313,16 @@ $script:latestSnapshot = $null
 $script:fetchPowerShell = $null
 $script:fetchHandle = $null
 $script:lastFetchStartUtc = [datetime]::MinValue
+$script:forceNextSnapshotFetch = $false
+
+function Request-HudSnapshotRefresh {
+  if ($script:fetchPowerShell) {
+    $script:forceNextSnapshotFetch = $true
+    return
+  }
+  $script:forceNextSnapshotFetch = $false
+  Start-SnapshotFetch
+}
 
 function Start-SnapshotFetch {
   if ($script:fetchPowerShell) { return }

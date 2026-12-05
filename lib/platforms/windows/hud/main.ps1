@@ -1398,7 +1398,7 @@ if (-not $script:dockTuiStatusline) {
   $menu.Items.Add("-") | Out-Null
 
   $refreshMenuItem = $menu.Items.Add((Get-HudUiText "Refresh" "새로고침"))
-  $refreshMenuItem.add_Click({ try { Start-SnapshotFetch } catch { } })
+  $refreshMenuItem.add_Click({ try { Request-HudManualRefresh } catch { } })
   Update-HudMenuChecks
 }
 $exitItem = $menu.Items.Add((Get-HudUiText "Quit AI Battery" "AI Battery 종료"))
@@ -1564,7 +1564,19 @@ function Get-BatteryBaseCommand {
   return $cmd.Trim()
 }
 
+$script:hudAccountRefreshInFlight = $false
+
+function Request-HudManualRefresh {
+  try { Request-HudSnapshotRefresh } catch { }
+  $agy = if ($script:latestSnapshot) { Get-Provider $script:latestSnapshot "antigravity" } else { $null }
+  $hasStoredAccounts = [bool]($agy -and $agy.accounts -and $agy.accounts.supported -and ([int]$agy.accounts.count -gt 0))
+  if ($hasStoredAccounts -and -not $script:hudAccountRefreshInFlight) {
+    try { Start-HudAccountAction "refresh" "antigravity" "" } catch { }
+  }
+}
+
 function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]$TargetId = "") {
+  if ($Action -eq "refresh" -and $script:hudAccountRefreshInFlight) { return }
   $baseCmd = Get-BatteryBaseCommand
   $prov = if ($ProviderName) { $ProviderName } else { "gemini" }
   if ($Action -eq "add") {
@@ -1625,7 +1637,7 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
           $sender.Stop()
           try { if ($p) { $p.Dispose() } } catch { }
           try { $sender.Dispose() } catch { }
-          try { Start-SnapshotFetch } catch { }
+          try { Request-HudSnapshotRefresh } catch { }
         }
       })
       $watchTimer.Start()
@@ -1633,6 +1645,7 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
     return
   }
   $subCmd = if ($Action -eq "refresh") {
+    $script:hudAccountRefreshInFlight = $true
     "$baseCmd acc refresh --all --provider $prov --json"
   } else {
     "$baseCmd acc use $TargetId --provider $prov --json"
@@ -1651,12 +1664,13 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
   $handle = $ps.BeginInvoke()
   $pollTimer = New-Object System.Windows.Forms.Timer
   $pollTimer.Interval = 250
-  $pollTimer.Tag = @{ Ps = $ps; Handle = $handle }
+  $pollTimer.Tag = @{ Ps = $ps; Handle = $handle; IsRefresh = ($Action -eq "refresh") }
   $pollTimer.add_Tick({
     param($sender, $event)
     $state = $sender.Tag
     if ($null -eq $state -or $state.Handle.IsCompleted) {
       $sender.Stop()
+      if ($state -and $state.IsRefresh) { $script:hudAccountRefreshInFlight = $false }
       try {
         if ($state -and $state.Ps) {
           try { $state.Ps.EndInvoke($state.Handle) | Out-Null } catch { }
@@ -1664,7 +1678,7 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
         }
       } catch { }
       try { $sender.Dispose() } catch { }
-      try { Start-SnapshotFetch } catch { }
+      try { Request-HudSnapshotRefresh } catch { }
     }
   })
   $pollTimer.Start()
@@ -1785,7 +1799,7 @@ function Toggle-HorizontalDetailPopup {
       }
       $rects = Get-HorizontalDetailFooterRects $sender.Width $sender.Height
       if ($rects.Refresh.Contains($pt)) {
-        try { Start-SnapshotFetch } catch { }
+        try { Request-HudManualRefresh } catch { }
         $sender.Invalidate()
       } elseif ($rects.Quit.Contains($pt)) {
         Hide-HorizontalDetailPopup
