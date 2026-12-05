@@ -744,3 +744,79 @@ test("cross-OS Windows and WSL share Gemini usage for same email even when refre
   assert.equal(afterFail.accounts[0].weekly.remainingPercent, 4);
   assert.equal(afterFail.accounts[0].stale, false);
 });
+
+test("unified bar reads WSL live Gemini account usage even when Windows active account differs or is expired", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-bar-agy-cross-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sharedUsageDir = path.join(root, "shared-usage");
+  const wslState = path.join(root, "wsl-state");
+  const winState = path.join(root, "win-state");
+  fs.mkdirSync(sharedUsageDir, { recursive: true });
+  fs.mkdirSync(wslState, { recursive: true });
+  fs.mkdirSync(winState, { recursive: true });
+
+  const { createAntigravityIntegration } = await import("../lib/providers/antigravity.js");
+  const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+  const writeJsonAtomic = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value));
+  };
+
+  const wslAgy = createAntigravityIntegration({
+    homePath: (...p) => path.join(root, "wsl-home", ...p),
+    stateDir: () => wslState,
+    usageStateDir: () => sharedUsageDir,
+    readJson,
+    readUserJsonObject: () => ({ ok: true, value: {}, exists: false }),
+    readConfig: () => ({}),
+    writeConfig: () => {},
+    writeJsonAtomic,
+    samePath: (a, b) => a === b,
+    shellArg: s => s,
+    scriptDir: () => root,
+    isProviderRunning: () => false,
+    getActiveAccountContext: () => ({ id: "acct_wsl_b", usageKey: "key_account_b" })
+  });
+  const winAgy = createAntigravityIntegration({
+    homePath: (...p) => path.join(root, "win-home", ...p),
+    stateDir: () => winState,
+    usageStateDir: () => sharedUsageDir,
+    readJson,
+    readUserJsonObject: () => ({ ok: true, value: {}, exists: false }),
+    readConfig: () => ({}),
+    writeConfig: () => {},
+    writeJsonAtomic,
+    samePath: (a, b) => a === b,
+    shellArg: s => s,
+    scriptDir: () => root,
+    isProviderRunning: () => false,
+    getActiveAccountContext: () => ({ id: "acct_win_a", usageKey: "key_account_a" })
+  });
+
+  // WSL captures fresh 62% / 90% for Account B.
+  wslAgy.capture({
+    session_id: "s-wsl-b",
+    model: { id: "Gemini 4 Neon (High)" },
+    quota: {
+      "gemini-5h": { remaining_fraction: 0.62, reset_in_seconds: 12000 },
+      "gemini-weekly": { remaining_fraction: 0.90, reset_in_seconds: 500000 }
+    }
+  });
+
+  // Strict local Windows read stays isolated to Windows Account A (no bleed).
+  const strictWin = winAgy.read();
+  assert.equal(strictWin.ok, false);
+
+  // Unified bar with tab session accountOverride reads WSL Account B's live 62% / 90%.
+  const tabOverride = winAgy.read({ accountOverride: { id: "acct_wsl_b", usageKey: "key_account_b" }, runningOverride: true });
+  assert.equal(tabOverride.ok, true);
+  assert.equal(tabOverride.percentRemaining, 62);
+  assert.equal(tabOverride.secondary.remainingPercent, 90);
+  assert.equal(tabOverride.running, true);
+
+  // Unified bar fallback (allowLiveFallback: true) also recovers live Account B when Windows Account A is unavailable/expired.
+  const liveFallback = winAgy.read({ allowLiveFallback: true });
+  assert.equal(liveFallback.ok, true);
+  assert.equal(liveFallback.percentRemaining, 62);
+  assert.equal(liveFallback.secondary.remainingPercent, 90);
+});

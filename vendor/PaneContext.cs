@@ -87,6 +87,21 @@ internal static class PaneContext
         public bool Persistent;
     }
 
+    private class PaneBox
+    {
+        public string Rid;
+        public double Left, Top, Right, Bottom;
+        public AutomationElement Element;
+    }
+
+    private class SplitGeometry
+    {
+        public bool IsVertical;
+        public double Ratio;
+        public HashSet<string> FirstRids;
+        public HashSet<string> SecondRids;
+    }
+
     [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int id);
     [DllImport("kernel32.dll")] private static extern bool FreeConsole();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AttachConsole(uint pid);
@@ -108,6 +123,7 @@ internal static class PaneContext
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] private static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -320,6 +336,298 @@ internal static class PaneContext
         return null;
     }
 
+    private static List<PaneBox> SnapshotPaneBoxes(AutomationElementCollection panes)
+    {
+        var list = new List<PaneBox>();
+        if (panes == null) return list;
+        foreach (AutomationElement pane in panes)
+        {
+            var rid = RuntimeIdString(pane);
+            if (string.IsNullOrEmpty(rid)) continue;
+            try
+            {
+                var r = pane.Current.BoundingRectangle;
+                if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                list.Add(new PaneBox
+                {
+                    Rid = rid,
+                    Left = r.Left,
+                    Top = r.Top,
+                    Right = r.Right,
+                    Bottom = r.Bottom,
+                    Element = pane
+                });
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    private static bool TryDetectTopLevelSplit(List<PaneBox> boxes, out SplitGeometry split)
+    {
+        split = null;
+        if (boxes == null || boxes.Count < 2) return false;
+        double minL = double.MaxValue, minT = double.MaxValue;
+        double maxR = double.MinValue, maxB = double.MinValue;
+        foreach (var b in boxes)
+        {
+            if (b.Left < minL) minL = b.Left;
+            if (b.Top < minT) minT = b.Top;
+            if (b.Right > maxR) maxR = b.Right;
+            if (b.Bottom > maxB) maxB = b.Bottom;
+        }
+        double totalW = maxR - minL;
+        double totalH = maxB - minT;
+        if (totalW <= 40 || totalH <= 40) return false;
+
+        // Check for a clean top-level vertical divider (Left | Right).
+        foreach (var candidate in boxes)
+        {
+            double seam = candidate.Right;
+            if (seam <= minL + 20 || seam >= maxR - 20) continue;
+            var first = new List<PaneBox>();
+            var second = new List<PaneBox>();
+            bool clean = true;
+            foreach (var b in boxes)
+            {
+                if (b.Right <= seam + 16) first.Add(b);
+                else if (b.Left >= seam - 16) second.Add(b);
+                else { clean = false; break; }
+            }
+            if (clean && first.Count > 0 && second.Count > 0)
+            {
+                double firstMaxR = double.MinValue, secondMinL = double.MaxValue;
+                var firstRids = new HashSet<string>();
+                var secondRids = new HashSet<string>();
+                foreach (var b in first) { if (b.Right > firstMaxR) firstMaxR = b.Right; firstRids.Add(b.Rid); }
+                foreach (var b in second) { if (b.Left < secondMinL) secondMinL = b.Left; secondRids.Add(b.Rid); }
+                double center = (firstMaxR + secondMinL) / 2.0;
+                double ratio = (center - minL) / totalW;
+                if (ratio > 0.02 && ratio < 0.98)
+                {
+                    split = new SplitGeometry { IsVertical = true, Ratio = ratio, FirstRids = firstRids, SecondRids = secondRids };
+                    return true;
+                }
+            }
+        }
+
+        // Otherwise check for a clean top-level horizontal divider (Top / Bottom).
+        foreach (var candidate in boxes)
+        {
+            double seam = candidate.Bottom;
+            if (seam <= minT + 20 || seam >= maxB - 20) continue;
+            var first = new List<PaneBox>();
+            var second = new List<PaneBox>();
+            bool clean = true;
+            foreach (var b in boxes)
+            {
+                if (b.Bottom <= seam + 16) first.Add(b);
+                else if (b.Top >= seam - 16) second.Add(b);
+                else { clean = false; break; }
+            }
+            if (clean && first.Count > 0 && second.Count > 0)
+            {
+                double firstMaxB = double.MinValue, secondMinT = double.MaxValue;
+                var firstRids = new HashSet<string>();
+                var secondRids = new HashSet<string>();
+                foreach (var b in first) { if (b.Bottom > firstMaxB) firstMaxB = b.Bottom; firstRids.Add(b.Rid); }
+                foreach (var b in second) { if (b.Top < secondMinT) secondMinT = b.Top; secondRids.Add(b.Rid); }
+                double center = (firstMaxB + secondMinT) / 2.0;
+                double ratio = (center - minT) / totalH;
+                if (ratio > 0.02 && ratio < 0.98)
+                {
+                    split = new SplitGeometry { IsVertical = false, Ratio = ratio, FirstRids = firstRids, SecondRids = secondRids };
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool TryMeasureSplitRatio(AutomationElementCollection livePanes, SplitGeometry split, out double ratio, out AutomationElement resizeTarget)
+    {
+        ratio = 0;
+        resizeTarget = null;
+        if (livePanes == null || split == null) return false;
+        var boxes = SnapshotPaneBoxes(livePanes);
+        var first = new List<PaneBox>();
+        var second = new List<PaneBox>();
+        foreach (var b in boxes)
+        {
+            if (split.FirstRids.Contains(b.Rid)) first.Add(b);
+            else if (split.SecondRids.Contains(b.Rid)) second.Add(b);
+        }
+        if (first.Count == 0 || second.Count == 0) return false;
+        double minL = double.MaxValue, minT = double.MaxValue;
+        double maxR = double.MinValue, maxB = double.MinValue;
+        double firstMaxR = double.MinValue, secondMinL = double.MaxValue;
+        double firstMaxB = double.MinValue, secondMinT = double.MaxValue;
+        foreach (var b in first)
+        {
+            if (b.Left < minL) minL = b.Left;
+            if (b.Top < minT) minT = b.Top;
+            if (b.Right > maxR) maxR = b.Right;
+            if (b.Bottom > maxB) maxB = b.Bottom;
+            if (b.Right > firstMaxR) firstMaxR = b.Right;
+            if (b.Bottom > firstMaxB) firstMaxB = b.Bottom;
+        }
+        foreach (var b in second)
+        {
+            if (b.Left < minL) minL = b.Left;
+            if (b.Top < minT) minT = b.Top;
+            if (b.Right > maxR) maxR = b.Right;
+            if (b.Bottom > maxB) maxB = b.Bottom;
+            if (b.Left < secondMinL) secondMinL = b.Left;
+            if (b.Top < secondMinT) secondMinT = b.Top;
+        }
+        if (split.IsVertical)
+        {
+            double totalW = maxR - minL;
+            if (totalW <= 40) return false;
+            ratio = (((firstMaxR + secondMinL) / 2.0) - minL) / totalW;
+        }
+        else
+        {
+            double totalH = maxB - minT;
+            if (totalH <= 40) return false;
+            ratio = (((firstMaxB + secondMinT) / 2.0) - minT) / totalH;
+        }
+        if (first.Count == 1) resizeTarget = first[0].Element;
+        else if (second.Count == 1) resizeTarget = second[0].Element;
+        else resizeTarget = first[0].Element;
+        return ratio > 0.0 && ratio < 1.0;
+    }
+
+    private static void SendAltShiftArrow(ushort arrowVk, int steps)
+    {
+        if (steps <= 0) return;
+        const uint INPUT_KEYBOARD = 1;
+        const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        const uint KEYEVENTF_KEYUP = 0x0002;
+        const ushort VK_SHIFT = 0x10;
+        const ushort VK_MENU = 0x12;
+
+        ushort shiftScan = (ushort)MapVirtualKeyW(VK_SHIFT, 0);
+        ushort altScan = (ushort)MapVirtualKeyW(VK_MENU, 0);
+        ushort arrowScan = (ushort)MapVirtualKeyW(arrowVk, 0);
+
+        var inputs = new Input[4 + (steps * 2)];
+        int idx = 0;
+        inputs[idx].Type = INPUT_KEYBOARD;
+        inputs[idx].Union.Keybd.Vk = VK_SHIFT;
+        inputs[idx].Union.Keybd.Scan = shiftScan;
+        idx++;
+
+        inputs[idx].Type = INPUT_KEYBOARD;
+        inputs[idx].Union.Keybd.Vk = VK_MENU;
+        inputs[idx].Union.Keybd.Scan = altScan;
+        idx++;
+
+        for (int i = 0; i < steps; i++)
+        {
+            inputs[idx].Type = INPUT_KEYBOARD;
+            inputs[idx].Union.Keybd.Vk = arrowVk;
+            inputs[idx].Union.Keybd.Scan = arrowScan;
+            inputs[idx].Union.Keybd.Flags = KEYEVENTF_EXTENDEDKEY;
+            idx++;
+
+            inputs[idx].Type = INPUT_KEYBOARD;
+            inputs[idx].Union.Keybd.Vk = arrowVk;
+            inputs[idx].Union.Keybd.Scan = arrowScan;
+            inputs[idx].Union.Keybd.Flags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+            idx++;
+        }
+
+        inputs[idx].Type = INPUT_KEYBOARD;
+        inputs[idx].Union.Keybd.Vk = VK_MENU;
+        inputs[idx].Union.Keybd.Scan = altScan;
+        inputs[idx].Union.Keybd.Flags = KEYEVENTF_KEYUP;
+        idx++;
+
+        inputs[idx].Type = INPUT_KEYBOARD;
+        inputs[idx].Union.Keybd.Vk = VK_SHIFT;
+        inputs[idx].Union.Keybd.Scan = shiftScan;
+        inputs[idx].Union.Keybd.Flags = KEYEVENTF_KEYUP;
+
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input)));
+    }
+
+    // Work around Windows Terminal bug #20988: when a previous root-split bar
+    // closed via Pane::_CloseChild, WT left the root's _desiredSplitPosition at
+    // ~0.95 (or ~0.05). Re-attaching the bar copies that stale ratio onto the
+    // upper work split, blowing up one pane and collapsing its sibling. Detect
+    // any post-attach ratio drift via UIA and restore the exact pre-attach ratio.
+    private static void RepairSplitRatioAfterAttach(IntPtr target, string expectedTab, AutomationElement root, SplitGeometry beforeSplit)
+    {
+        if (beforeSplit == null) return;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (GetForegroundWindow() != target) return;
+            if (SelectedTab(target) != expectedTab) return;
+            if (AnyModifierHeld()) return;
+            AutomationElementCollection livePanes;
+            try
+            {
+                livePanes = root.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+            }
+            catch { return; }
+            double afterRatio;
+            AutomationElement resizeTarget;
+            if (!TryMeasureSplitRatio(livePanes, beforeSplit, out afterRatio, out resizeTarget) || resizeTarget == null)
+            {
+                return;
+            }
+            double drift = afterRatio - beforeSplit.Ratio;
+            if (Math.Abs(drift) < 0.04) return;
+
+            int steps = (int)Math.Round(Math.Abs(drift) / 0.05);
+            if (steps < 1) steps = 1;
+            if (steps > 18) steps = 18;
+            ushort arrowVk;
+            if (beforeSplit.IsVertical)
+            {
+                arrowVk = drift > 0 ? (ushort)0x25 : (ushort)0x27; // VK_LEFT / VK_RIGHT
+            }
+            else
+            {
+                arrowVk = drift > 0 ? (ushort)0x26 : (ushort)0x28; // VK_UP / VK_DOWN
+            }
+
+            try
+            {
+                var currentFocused = FindFocusedPane(root, livePanes);
+                if (currentFocused == null || RuntimeIdString(currentFocused) != RuntimeIdString(resizeTarget))
+                {
+                    resizeTarget.SetFocus();
+                    Thread.Sleep(25);
+                }
+            }
+            catch { return; }
+
+            if (GetForegroundWindow() != target) return;
+            if (SelectedTab(target) != expectedTab) return;
+            if (AnyModifierHeld()) return;
+
+            SendAltShiftArrow(arrowVk, steps);
+            Thread.Sleep(55);
+
+            try
+            {
+                var verifyPanes = root.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
+                double verifyRatio;
+                AutomationElement ignored;
+                if (TryMeasureSplitRatio(verifyPanes, beforeSplit, out verifyRatio, out ignored))
+                {
+                    if (Math.Abs(verifyRatio - beforeSplit.Ratio) < 0.04) return;
+                    if (Math.Abs(verifyRatio - afterRatio) < 0.01) return; // Resize shortcut unbound or blocked.
+                }
+            }
+            catch { return; }
+        }
+    }
+
     private static string RestoreFocusAfterExit(long windowHandle, string expectedTab, uint barPid)
     {
         var target = new IntPtr(windowHandle);
@@ -480,6 +788,9 @@ internal static class PaneContext
         double savedCx = 0, savedCy = 0;
         bool hasSaved = false;
         var beforeRids = new HashSet<string>();
+        var beforeBoxes = SnapshotPaneBoxes(panes);
+        SplitGeometry beforeSplit;
+        TryDetectTopLevelSplit(beforeBoxes, out beforeSplit);
         if (panes != null)
         {
             foreach (AutomationElement pane in panes)
@@ -561,11 +872,25 @@ internal static class PaneContext
             }
             if (barAppeared)
             {
-                // Run two tight passes: immediately when the bar TermControl appears and
-                // once more ~70ms later in case WT's multipleActions moveFocus runs right after.
+                // Allow WT's multipleActions (splitPane + resizePane steps + moveFocus)
+                // to finish before measuring and repairing any split-ratio drift (#20988).
+                Thread.Sleep(60);
+                if (beforeSplit != null)
+                {
+                    RepairSplitRatioAfterAttach(target, expectedTab, root, beforeSplit);
+                }
+                // Run two tight passes: immediately after attach/repair and once more
+                // ~70ms later in case WT's multipleActions moveFocus or layout animation finishes right after.
                 for (int pass = 0; pass < 2; pass++)
                 {
-                    if (pass > 0) Thread.Sleep(70);
+                    if (pass > 0)
+                    {
+                        Thread.Sleep(70);
+                        if (beforeSplit != null)
+                        {
+                            RepairSplitRatioAfterAttach(target, expectedTab, root, beforeSplit);
+                        }
+                    }
                     if (GetForegroundWindow() != target) break;
                     if (SelectedTab(target) != expectedTab) break;
                     try

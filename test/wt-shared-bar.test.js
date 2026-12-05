@@ -51,6 +51,7 @@ import {
   formatVerticalStatusLines,
   handleBarInputChunk,
   oscThemeSequence,
+  resolveTabAntigravityAccount,
   resolveTabThemeColors,
   runSharedBar,
   shouldAutoExitOnResize
@@ -169,7 +170,7 @@ test("WT JSON Fragment registers hidden bar profile, root-split multipleActions,
     assert.equal(attach.command.actions[0].action, "moveFocus");
     assert.equal(attach.command.actions[0].direction, "parent");
     assert.ok(attach.command.actions.some(a => a.action === "splitPane" && a.split === "down" && a.size === 0.2 && a.profile === WT_BAR_PROFILE_NAME));
-    assert.equal(attach.command.actions.filter(a => a.action === "resizePane" && a.direction === "down").length, 3);
+    assert.equal(attach.command.actions.filter(a => a.action === "resizePane" && a.direction === "down").length, 4);
     assert.equal(attach.command.actions.at(-1).action, "moveFocus");
     assert.equal(attach.command.actions.at(-1).direction, "up");
 
@@ -192,6 +193,10 @@ test("native bar renderer handles synchronized framing, focus bounce, auto-exit 
   assert.ok(frame.includes("\x1b[1;1HCodex 71% · Claude 84%\x1b[0m\x1b[K"));
   assert.ok(frame.includes("\x1b[2;1H\x1b[J"));
   assert.ok(frame.endsWith("\x1b[?2026l"));
+  // On a compact 1-row bar, CSI 2;1H would clamp to Row 1 and CSI J would erase it.
+  const oneRowFrame = formatBarFrame("Codex 71% · Claude 84%", 120, 1);
+  assert.ok(oneRowFrame.includes("\x1b[1;1HCodex 71% · Claude 84%\x1b[0m\x1b[K"));
+  assert.equal(oneRowFrame.includes("\x1b[2;1H"), false);
 
   // Auto-exit heuristic: stays open on normal window maximize (2 -> 3-4 rows),
   // exits when all sibling panes close and bar expands to full tab height.
@@ -1014,7 +1019,7 @@ test("WT fragment placement (top/left/right/bottom), Ubuntu fragment theme match
     const topSplit = topFrag.actions[0].command.actions.find(a => a.action === "splitPane");
     assert.equal(topSplit.split, "up");
     assert.equal(topSplit.size, 0.8);
-    assert.equal(topFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "up").length, 3);
+    assert.equal(topFrag.actions[0].command.actions.filter(a => a.action === "resizePane" && a.direction === "up").length, 4);
     assert.deepEqual(topFrag.actions[0].command.actions.at(-1), { action: "moveFocus", direction: "down" });
 
     const leftFrag = buildWtFragment({ nodePath: "node.exe", cliPath: "ai-battery.js", position: "left" });
@@ -1118,6 +1123,11 @@ test("PaneContext TriggerAttach preserves newly focused split pane and avoids pa
   assert.match(body, /savedRid = RuntimeIdString\(focusedBefore\)/);
   assert.match(body, /livePanes\.Count > beforePaneCount/);
   assert.match(body, /desired\.SetFocus\(\)/);
+  // Must detect and repair WT bug #20988 split-ratio drift after re-attaching bar.
+  assert.match(body, /TryDetectTopLevelSplit\(beforeBoxes, out beforeSplit\)/);
+  assert.match(body, /RepairSplitRatioAfterAttach\(target, expectedTab, root, beforeSplit\)/);
+  assert.match(cs, /SendAltShiftArrow\(ushort arrowVk, int steps\)/);
+  assert.match(cs, /KEYEVENTF_EXTENDEDKEY = 0x0001/);
 });
 
 test("single-pane tab never triggers auto-attach or hides bar even with stale sibling sessions, and orphaned hooks do not register", () => {
@@ -1186,6 +1196,61 @@ test("single-pane tab never triggers auto-attach or hides bar even with stale si
     assert.equal(t3Blocked.reason, "cooldown");
     const t3Allowed = claimAutoAttachTrigger({ root: sharedRoot, context: backoffTab, activeSessions: sessions, now: 23000, cooldownMs: 4000, isAlive: () => true });
     assert.equal(t3Allowed.shouldTrigger, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("shared bar propagates live tab antigravity accountKey to renderLine across OSes", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-tab-agy-acct-"));
+  try {
+    const sharedRoot = path.join(root, "shared-bars");
+    const tab = { window: 9292, tab: "tab-agy-sync" };
+    const host = process.platform === "win32" ? "win32" : "wsl";
+    registerAiSession({
+      root: sharedRoot,
+      context: { ...tab, console: 111, ownerPid: process.pid, ownerHost: host, accountId: "acct_older", accountKey: "key_older" },
+      provider: "antigravity",
+      persistentOwner: true,
+      now: 1000
+    });
+    registerAiSession({
+      root: sharedRoot,
+      context: { ...tab, console: 222, ownerPid: process.pid, ownerHost: host, accountId: "acct_newer", accountKey: "key_newer" },
+      provider: "antigravity",
+      persistentOwner: true,
+      now: 2000
+    });
+    // Heartbeat without account fields preserves existing accountKey/accountId.
+    registerAiSession({
+      root: sharedRoot,
+      context: { ...tab, console: 222, ownerPid: process.pid, ownerHost: host },
+      provider: "antigravity",
+      persistentOwner: true,
+      now: 3000
+    });
+    const sessions = listActiveAiSessions({ root: sharedRoot, context: tab, isAlive: () => true });
+    assert.deepEqual(resolveTabAntigravityAccount(sessions), { id: "acct_newer", usageKey: "key_newer" });
+
+    const observed = [];
+    const stdout = Object.assign(new EventEmitter(), { columns: 120, rows: 2, writes: [], write(c) { this.writes.push(c); return true; } });
+    const stdin = Object.assign(new EventEmitter(), { isTTY: true, isRaw: false, setRawMode(v) { this.isRaw = v; }, resume() {}, pause() {} });
+    const running = runSharedBar({
+      intervalSeconds: 10,
+      renderLine: (_cols, opts) => {
+        observed.push(opts);
+        return `Gemini ${opts?.antigravityAccount?.usageKey || "none"}`;
+      },
+      stdout,
+      stdin,
+      env: { AI_BATTERY_STATE_DIR: root },
+      resolveContext: () => ({ ...tab, startedAt: "t1", clientHeight: 800 }),
+      autoExitEnabled: false,
+      focusBounceEnabled: false
+    });
+    stdin.emit("data", "q");
+    await running;
+    assert.ok(observed.some(o => o?.antigravityAccount?.usageKey === "key_newer" && o?.activeProviders?.has("antigravity")));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
