@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { deriveAccountUsageKey, parseAgyCredential, syncAgySettingsGcp } from "../lib/accounts/token.js";
 import { createVaultCipher } from "../lib/accounts/vault.js";
-import { parseAgyUsageJson, parseQuotaSummaryApi, resolvePlanFromCodeAssist } from "../lib/accounts/quota.js";
+import { normalizePlanLabel, parseAgyUsageJson, parseQuotaSummaryApi, resolvePlanFromCodeAssist, summaryFromQuotas } from "../lib/accounts/quota.js";
 import { createAccountService } from "../lib/accounts/service.js";
 import { formatGroupLabel, renderAccountsMarkdown, renderAccountsTable } from "../lib/accounts/render.js";
 import { buildResumeArgs } from "../bin/ai-battery-agy-supervisor.js";
@@ -148,10 +148,15 @@ test("vault AES-256-GCM cipher encrypts and decrypts snapshots with key file iso
 });
 
 test("resolvePlanFromCodeAssist maps paidTier and currentTier labels accurately", () => {
+  assert.equal(resolvePlanFromCodeAssist({ paidTier: { id: "g1-plus-tier", name: "Antigravity Starter Quota" }, currentTier: { id: "free-tier" } }), "Plus");
   assert.equal(resolvePlanFromCodeAssist({ paidTier: { id: "g1-pro-tier", name: "Google AI Pro" }, currentTier: { id: "free-tier" } }), "Pro");
   assert.equal(resolvePlanFromCodeAssist({ paidTier: { id: "g1-ultra-tier" } }), "Ultra");
   assert.equal(resolvePlanFromCodeAssist({ currentTier: { id: "free-tier" } }), "Free");
   assert.equal(resolvePlanFromCodeAssist({ currentTier: { id: "free-tier" } }, { authMethod: "gcp", projectId: "p1" }), "PayGo");
+  assert.equal(normalizePlanLabel("Antigravity Starter Quota"), "Plus");
+  assert.equal(normalizePlanLabel("Google AI Plus"), "Plus");
+  assert.equal(normalizePlanLabel("g1-plus-tier"), "Plus");
+  assert.equal(parseAgyCredential(makeCredential({ userTier: "g1-plus-tier" })).plan, "Plus");
   assert.equal(formatGroupLabel("Gemini Models"), "Gemini");
   assert.equal(formatGroupLabel("Claude and GPT models"), "Claude and GPT");
   const zeroSummary = parseQuotaSummaryApi({
@@ -167,9 +172,46 @@ test("resolvePlanFromCodeAssist maps paidTier and currentTier labels accurately"
   });
   assert.equal(zeroSummary.weekly.remainingPercent, 0);
   assert.equal(zeroSummary.fiveHour.remainingPercent, 100);
+
+  const mixedSummary = parseQuotaSummaryApi({
+    groups: [
+      {
+        displayName: "Gemini Models",
+        buckets: [
+          { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.98, resetTime: "2099-12-05T20:48:00Z" },
+          { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.73, resetTime: "2099-12-12T09:32:00Z" }
+        ]
+      },
+      {
+        displayName: "Claude and GPT models",
+        buckets: [
+          { bucketId: "3p-5h", window: "5h", remainingFraction: 1 },
+          { bucketId: "3p-weekly", window: "weekly", remainingFraction: 0.50, resetTime: "2099-12-12T10:41:00Z" }
+        ]
+      }
+    ]
+  }, { plan: "Antigravity Starter Quota" });
+  assert.equal(mixedSummary.plan, "Plus");
+  assert.equal(mixedSummary.fiveHour.remainingPercent, 98);
+  assert.equal(mixedSummary.fiveHour.group, "Gemini Models");
+  assert.equal(mixedSummary.weekly.remainingPercent, 73);
+  assert.equal(mixedSummary.weekly.group, "Gemini Models");
+  assert.equal(mixedSummary.groups.length, 2);
+
+  const fromQuotas = summaryFromQuotas([
+    { id: "3p-5h", remainingPercent: 40, windowMinutes: 300, resetsAt: "2099-12-05T20:00:00Z" },
+    { id: "3p-weekly", remainingPercent: 50, windowMinutes: 10080, resetsAt: "2099-12-12T10:00:00Z" },
+    { id: "gemini-5h", remainingPercent: 98, windowMinutes: 300, resetsAt: "2099-12-05T20:48:00Z" },
+    { id: "gemini-weekly", remainingPercent: 73, windowMinutes: 10080, resetsAt: "2099-12-12T09:32:00Z" }
+  ]);
+  assert.equal(fromQuotas.fiveHour.remainingPercent, 98);
+  assert.equal(fromQuotas.fiveHour.group, "Gemini Models");
+  assert.equal(fromQuotas.weekly.remainingPercent, 73);
+  assert.equal(fromQuotas.weekly.group, "Gemini Models");
+  assert.equal(fromQuotas.groups.length, 2);
 });
 
-test("parseAgyUsageJson parses official agy usage --json groups and windows", () => {
+test("parseAgyUsageJson parses official agy usage --json groups and uses Gemini as representative summary", () => {
   const sample = JSON.stringify({
     status: "SUCCESS",
     command: {
@@ -195,11 +237,14 @@ test("parseAgyUsageJson parses official agy usage --json groups and windows", ()
     }
   });
   const parsed = parseAgyUsageJson(sample, Date.parse("2026-12-04T03:00:00Z"));
-  assert.equal(parsed.fiveHour.remainingPercent, 60);
-  assert.equal(parsed.fiveHour.group, "Claude and GPT models");
+  assert.equal(parsed.fiveHour.remainingPercent, 99);
+  assert.equal(parsed.fiveHour.group, "Gemini Models");
   assert.equal(parsed.weekly.remainingPercent, 11);
   assert.equal(parsed.weekly.group, "Gemini Models");
   assert.equal(parsed.groups.length, 2);
+  const thirdParty = parsed.groups.find(g => g.name === "Claude and GPT models");
+  assert.equal(thirdParty.buckets.find(b => b.window === "5h").remainingPercent, 60);
+  assert.equal(thirdParty.buckets.find(b => b.window === "weekly").remainingPercent, 85);
 });
 
 test("account service supports add, multi-account quota tracking, best/next/- switch, installation_id, and HUD summary", (t) => {
@@ -819,4 +864,93 @@ test("unified bar reads WSL live Gemini account usage even when Windows active a
   assert.equal(liveFallback.ok, true);
   assert.equal(liveFallback.percentRemaining, 62);
   assert.equal(liveFallback.secondary.remainingPercent, 90);
+});
+
+test("account service normalizes legacy Starter Quota plan, keeps Gemini summary from mixed cache, and prevents statusline plan regression", (t) => {
+  const f = makeFixture(t);
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    env: f.env,
+    keyringAdapter: f.keyringAdapter
+  });
+
+  f.writeToken(makeCredential({ email: "starter@example.com", sub: "sub-starter", refreshToken: "rt-starter", userTier: "" }));
+  const added = service.addCurrentAccount({ alias: "starter" });
+  const usageKey = deriveAccountUsageKey(added.account);
+
+  // Simulate legacy registry & cache entries written before g1-plus-tier mapping and Gemini-primary summary.
+  const vault = service.getVault();
+  const reg = vault.loadRegistry();
+  reg.accounts[0].plan = "Antigravity Starter Quota";
+  vault.saveRegistry(reg);
+
+  const cachePath = service.getQuotaStore().cacheFilePath;
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+  fs.writeFileSync(cachePath, JSON.stringify({
+    version: 1,
+    accounts: {
+      [added.account.id]: {
+        fiveHour: { remainingPercent: 98, resetsAt: "2099-12-05T20:48:00.000Z", group: "Gemini Models" },
+        weekly: { remainingPercent: 50, resetsAt: "2099-12-12T10:41:00.000Z", group: "Claude and GPT models" },
+        groups: [
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-5h", window: "5h", remainingPercent: 100, resetsAt: null, group: "Claude and GPT models" },
+              { id: "3p-weekly", window: "weekly", remainingPercent: 50, resetsAt: "2099-12-12T10:41:00.000Z", group: "Claude and GPT models" }
+            ]
+          },
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-5h", window: "5h", remainingPercent: 98, resetsAt: "2099-12-05T20:48:00.000Z", group: "Gemini Models" },
+              { id: "gemini-weekly", window: "weekly", remainingPercent: 73, resetsAt: "2099-12-12T09:32:00.000Z", group: "Gemini Models" }
+            ]
+          }
+        ],
+        quotas: [],
+        plan: "Antigravity Starter Quota",
+        updatedAt: "2026-12-05T15:00:00.000Z",
+        stale: false,
+        error: null
+      }
+    }
+  }, null, 2));
+
+  const listed = service.listAccounts().accounts[0];
+  assert.equal(listed.plan, "Plus");
+  assert.equal(listed.fiveHour.remainingPercent, 98);
+  assert.equal(listed.weekly.remainingPercent, 73);
+  assert.equal(listed.limitGroup, "Gemini Models");
+
+  // Simulate another OS refreshing the shared cache after subscription upgrade to Pro,
+  // while local registry.json still holds stale "Antigravity Starter Quota".
+  service.getQuotaStore().put(added.account.id, {
+    fiveHour: { remainingPercent: 98, resetsAt: "2099-12-05T20:48:00.000Z", group: "Gemini Models" },
+    weekly: { remainingPercent: 73, resetsAt: "2099-12-12T09:32:00.000Z", group: "Gemini Models" },
+    groups: [],
+    quotas: [],
+    plan: "Pro",
+    updatedAt: "2026-12-05T15:10:00.000Z"
+  }, { usageKey });
+
+  // Local statusline update must preserve shared "Pro" plan and Gemini primary windows.
+  const recordedId = service.recordActiveStatuslineQuota({
+    quotas: [
+      { id: "3p-5h", remainingPercent: 100, windowMinutes: 300, resetsAt: null },
+      { id: "3p-weekly", remainingPercent: 50, windowMinutes: 10080, resetsAt: "2099-12-12T10:41:00.000Z" },
+      { id: "gemini-5h", remainingPercent: 95, windowMinutes: 300, resetsAt: "2099-12-05T20:48:00.000Z" },
+      { id: "gemini-weekly", remainingPercent: 72, windowMinutes: 10080, resetsAt: "2099-12-12T09:32:00.000Z" }
+    ]
+  });
+  assert.equal(recordedId, added.account.id);
+
+  const afterStatusline = service.listAccounts().accounts[0];
+  assert.equal(afterStatusline.plan, "Pro");
+  assert.equal(afterStatusline.fiveHour.remainingPercent, 95);
+  assert.equal(afterStatusline.weekly.remainingPercent, 72);
+  assert.equal(afterStatusline.limitGroup, "Gemini Models");
+  assert.equal(afterStatusline.groups.length, 2);
 });

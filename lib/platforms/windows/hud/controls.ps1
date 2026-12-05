@@ -383,8 +383,10 @@ function Update-HudFromSnapshot($Snapshot) {
         @($_.Result.accounts.items | ForEach-Object {
           $fh = if ($_.fiveHour -and $null -ne $_.fiveHour.remainingPercent) { [int]$_.fiveHour.remainingPercent } else { -1 }
           $fhReset = if ($_.fiveHour -and $_.fiveHour.resetsAt) { [string]$_.fiveHour.resetsAt } else { "" }
+          $fhPassed = if ($_.fiveHour -and $_.fiveHour.resetPassed) { 1 } else { 0 }
           $wk = if ($_.weekly -and $null -ne $_.weekly.remainingPercent) { [int]$_.weekly.remainingPercent } else { -1 }
-          "$($_.id):$([int][bool]$_.active):$([int][bool]$_.stored):$([int][bool]$_.stale):$($_.label):$fh`:$fhReset`:$wk"
+          $wkPassed = if ($_.weekly -and $_.weekly.resetPassed) { 1 } else { 0 }
+          "$($_.id):$([int][bool]$_.active):$([int][bool]$_.stored):$([int][bool]$_.stale):$($_.plan):$($_.limitGroup):$($_.label):$fh`:$fhReset`:$fhPassed`:$wk`:$wkPassed"
         }) -join "|"
       } else { "" }
       @{ Provider = $_.Provider; Prefix = $_.Parts.Prefix; Percent = $_.Parts.Percent;
