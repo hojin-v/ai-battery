@@ -1,10 +1,15 @@
 use framework "AppKit"
 use framework "Foundation"
+use framework "Quartz"
 use scripting additions
 
 property railPanel : missing value
 property railView : missing value
 property refreshTimer : missing value
+property fullscreenTimer : missing value
+property hiddenForFullscreen : false
+property fullscreenClearSince : missing value
+property ownPid : 0
 property railCommand : ""
 property tooltipCommand : ""
 property stateCommand : ""
@@ -41,6 +46,7 @@ on run argv
 
   current application's NSApplication's sharedApplication()
   current application's NSApp's setActivationPolicy:(current application's NSApplicationActivationPolicyAccessory)
+  set ownPid to (current application's NSProcessInfo's processInfo()'s processIdentifier()) as integer
 
   set initialFrame to current application's NSMakeRect(0, 0, 44, 130)
   set styleMask to (current application's NSWindowStyleMaskBorderless) + (current application's NSWindowStyleMaskNonactivatingPanel) + (current application's NSWindowStyleMaskResizable)
@@ -84,9 +90,122 @@ on run argv
   railView's setMenu:contextMenu
   railPanel's setContentView:railView
   my refresh_(missing value)
-  railPanel's orderFrontRegardless()
+  if my isFullscreenOnPanelScreen_() then
+    set hiddenForFullscreen to true
+    railPanel's orderOut:(missing value)
+  else
+    railPanel's orderFrontRegardless()
+  end if
+  set fullscreenTimer to current application's NSTimer's scheduledTimerWithTimeInterval:0.3 target:me selector:"checkFullscreen:" userInfo:(missing value) repeats:true
+  current application's NSRunLoop's currentRunLoop()'s addTimer:fullscreenTimer forMode:(current application's NSRunLoopCommonModes)
   current application's NSApp's |run|()
 end run
+
+on isFullscreenOnPanelScreen_()
+  try
+    set panelScreen to railPanel's screen()
+    if panelScreen is missing value then set panelScreen to current application's NSScreen's mainScreen()
+    if panelScreen is missing value then return false
+
+    set screenFrame to panelScreen's frame()
+    set allScreens to current application's NSScreen's screens()
+    if (allScreens's |count|()) is 0 then return false
+    set primaryFrame to (allScreens's objectAtIndex:0)'s frame()
+    set primaryHeight to (current application's NSHeight(primaryFrame)) as real
+
+    set qLeft to (current application's NSMinX(screenFrame)) as real
+    set qWidth to (current application's NSWidth(screenFrame)) as real
+    set qHeight to (current application's NSHeight(screenFrame)) as real
+    set qTop to primaryHeight - (((current application's NSMinY(screenFrame)) as real) + qHeight)
+    set qRight to qLeft + qWidth
+    set qBottom to qTop + qHeight
+    set screenArea to qWidth * qHeight
+    if screenArea <= 0 then return false
+
+    -- 17 = kCGWindowListOptionOnScreenOnly (1) + kCGWindowListExcludeDesktopElements (16)
+    set windowList to current application's CGWindowListCopyWindowInfo(17, 0)
+    if windowList is missing value then return false
+    set skipOwners to {"Dock", "Window Server", "WindowServer", "Control Center", "SystemUIServer", "Notification Center", "Wallpaper"}
+
+    repeat with winInfo in windowList
+      set wPid to 0
+      try
+        set wPid to (winInfo's objectForKey:"kCGWindowOwnerPID") as integer
+      end try
+      if wPid is not ownPid then
+        set wAlpha to 1.0
+        try
+          set wAlpha to (winInfo's objectForKey:"kCGWindowAlpha") as real
+        end try
+        set wLayer to 0
+        try
+          set wLayer to (winInfo's objectForKey:"kCGWindowLayer") as integer
+        end try
+        set wOwner to ""
+        try
+          set wOwner to (winInfo's objectForKey:"kCGWindowOwnerName") as text
+        end try
+        if wAlpha > 0.01 and wLayer >= 0 and wOwner is not in skipOwners then
+          set boundsDict to winInfo's objectForKey:"kCGWindowBounds"
+          if boundsDict is not missing value then
+            set bx to (boundsDict's objectForKey:"X") as real
+            set by to (boundsDict's objectForKey:"Y") as real
+            set bw to (boundsDict's objectForKey:"Width") as real
+            set bh to (boundsDict's objectForKey:"Height") as real
+            if bw > 0 and bh > 0 then
+              set cx to bx + (bw / 2.0)
+              set cy to by + (bh / 2.0)
+              if cx >= qLeft and cx < qRight and cy >= qTop and cy < qBottom then
+                if bx <= (qLeft + 2.0) and by <= (qTop + 2.0) and (bx + bw) >= (qRight - 2.0) and (by + bh) >= (qBottom - 2.0) then
+                  return true
+                end if
+                if wLayer is 0 then
+                  set ovL to bx
+                  if qLeft > ovL then set ovL to qLeft
+                  set ovT to by
+                  if qTop > ovT then set ovT to qTop
+                  set ovR to bx + bw
+                  if qRight < ovR then set ovR to qRight
+                  set ovB to by + bh
+                  if qBottom < ovB then set ovB to qBottom
+                  set ovW to ovR - ovL
+                  set ovH to ovB - ovT
+                  if ovW > 0 and ovH > 0 and ((ovW * ovH) / screenArea) >= 0.2 then
+                    return false
+                  end if
+                end if
+              end if
+            end if
+          end if
+        end if
+      end if
+    end repeat
+  end try
+  return false
+end isFullscreenOnPanelScreen_
+
+on checkFullscreen_(sender)
+  if my isFullscreenOnPanelScreen_() then
+    set fullscreenClearSince to missing value
+    if not hiddenForFullscreen then
+      set hiddenForFullscreen to true
+      railPanel's orderOut:(missing value)
+    end if
+    return
+  end if
+  if hiddenForFullscreen then
+    if fullscreenClearSince is missing value then
+      set fullscreenClearSince to current application's NSDate's date()
+      return
+    end if
+    try
+      if ((fullscreenClearSince's timeIntervalSinceNow()) as real) > -0.3 then return
+    end try
+    set fullscreenClearSince to missing value
+    set hiddenForFullscreen to false
+    railPanel's orderFrontRegardless()
+  end if
+end checkFullscreen_
 
 on configureIntervals_()
   set activeRefreshInterval to refreshInterval
@@ -222,6 +341,9 @@ end scaleReset_
 on quit_(sender)
   try
     refreshTimer's invalidate()
+  end try
+  try
+    fullscreenTimer's invalidate()
   end try
   current application's NSApp's terminate:me
 end quit_

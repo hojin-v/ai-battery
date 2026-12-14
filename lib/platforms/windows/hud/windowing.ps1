@@ -39,30 +39,99 @@ function Get-WindowRectObject([IntPtr]$Handle) {
   }
 }
 
-function Get-MonitorRectObject([IntPtr]$Monitor) {
+function Get-WindowVisibleRectObject([IntPtr]$Handle) {
+  if ($Handle -eq [IntPtr]::Zero) { return $null }
+  $extRect = New-Object AiBatteryRect
+  try {
+    $hr = [AiBatteryNative]::DwmGetWindowAttributeRect(
+      $Handle,
+      [AiBatteryNative]::DWMWA_EXTENDED_FRAME_BOUNDS,
+      [ref]$extRect,
+      [System.Runtime.InteropServices.Marshal]::SizeOf([type][AiBatteryRect])
+    )
+    if ($hr -eq 0) {
+      $extW = [int]($extRect.Right - $extRect.Left)
+      $extH = [int]($extRect.Bottom - $extRect.Top)
+      if ($extW -gt 0 -and $extH -gt 0) {
+        return [PSCustomObject]@{
+          Left = [int]$extRect.Left
+          Top = [int]$extRect.Top
+          Right = [int]$extRect.Right
+          Bottom = [int]$extRect.Bottom
+          Width = $extW
+          Height = $extH
+        }
+      }
+    }
+  } catch { }
+  return Get-WindowRectObject $Handle
+}
+
+function Get-MonitorBoundsInfo([IntPtr]$Monitor) {
   if ($Monitor -eq [IntPtr]::Zero) { return $null }
   $info = New-Object AiBatteryMonitorInfo
   $info.CbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($info)
   if (-not [AiBatteryNative]::GetMonitorInfo($Monitor, [ref]$info)) { return $null }
   return [PSCustomObject]@{
-    Left = [int]$info.Monitor.Left
-    Top = [int]$info.Monitor.Top
-    Right = [int]$info.Monitor.Right
-    Bottom = [int]$info.Monitor.Bottom
-    Width = [int]($info.Monitor.Right - $info.Monitor.Left)
-    Height = [int]($info.Monitor.Bottom - $info.Monitor.Top)
+    Monitor = [PSCustomObject]@{
+      Left = [int]$info.Monitor.Left
+      Top = [int]$info.Monitor.Top
+      Right = [int]$info.Monitor.Right
+      Bottom = [int]$info.Monitor.Bottom
+      Width = [int]($info.Monitor.Right - $info.Monitor.Left)
+      Height = [int]($info.Monitor.Bottom - $info.Monitor.Top)
+    }
+    Work = [PSCustomObject]@{
+      Left = [int]$info.Work.Left
+      Top = [int]$info.Work.Top
+      Right = [int]$info.Work.Right
+      Bottom = [int]$info.Work.Bottom
+      Width = [int]($info.Work.Right - $info.Work.Left)
+      Height = [int]($info.Work.Bottom - $info.Work.Top)
+    }
   }
 }
 
-function Test-RectCoversMonitor($WindowRect, $MonitorRect) {
+function Get-MonitorRectObject([IntPtr]$Monitor) {
+  $bounds = Get-MonitorBoundsInfo $Monitor
+  if (-not $bounds) { return $null }
+  return $bounds.Monitor
+}
+
+function Test-RectCoversMonitor($WindowRect, $MonitorRect, [int]$Tolerance = 2) {
   if (-not $WindowRect -or -not $MonitorRect) { return $false }
-  $tolerance = 2
   return (
-    $WindowRect.Left -le ($MonitorRect.Left + $tolerance) -and
-    $WindowRect.Top -le ($MonitorRect.Top + $tolerance) -and
-    $WindowRect.Right -ge ($MonitorRect.Right - $tolerance) -and
-    $WindowRect.Bottom -ge ($MonitorRect.Bottom - $tolerance)
+    $WindowRect.Left -le ($MonitorRect.Left + $Tolerance) -and
+    $WindowRect.Top -le ($MonitorRect.Top + $Tolerance) -and
+    $WindowRect.Right -ge ($MonitorRect.Right - $Tolerance) -and
+    $WindowRect.Bottom -ge ($MonitorRect.Bottom - $Tolerance)
   )
+}
+
+function Test-WindowIsStandardMaximizedOverAutoHideTaskbar([bool]$IsZoomed, [int]$Style, $MonitorRect, $WorkRect) {
+  if (-not $IsZoomed -or -not $MonitorRect -or -not $WorkRect) { return $false }
+  # Only distinguish maximized framed windows when the monitor has no reserved
+  # taskbar band (auto-hide taskbar or secondary monitor without a taskbar).
+  if (-not (Test-RectCoversMonitor $WorkRect $MonitorRect 6)) { return $false }
+  $caption = 0x00C00000
+  $thickFrame = 0x00040000
+  return (($Style -band $caption) -eq $caption) -and (($Style -band $thickFrame) -eq $thickFrame)
+}
+
+function Test-WindowBlocksLowerFullscreen([int]$ExStyle, [bool]$IsForeground) {
+  $transparent = 0x20
+  $toolWindow = 0x80
+  $noActivate = 0x08000000
+  $topMost = 0x00000008
+  if (($ExStyle -band ($transparent -bor $toolWindow -bor $noActivate)) -ne 0) {
+    return $false
+  }
+  # Background always-on-top overlays (PiP, FPS/chat widgets, recording HUDs)
+  # sit above non-topmost fullscreen windows in Z-order and must not mask them.
+  if ((($ExStyle -band $topMost) -ne 0) -and (-not $IsForeground)) {
+    return $false
+  }
+  return $true
 }
 
 function Test-RectIsSubstantialOnMonitor($WindowRect, $MonitorRect) {
@@ -82,6 +151,7 @@ function Test-HudWindowHandle([IntPtr]$Handle) {
   if ($Handle -eq [IntPtr]::Zero) { return $false }
   if ($form -and -not $form.IsDisposed -and $Handle -eq $form.Handle) { return $true }
   if ($hitForm -and -not $hitForm.IsDisposed -and $Handle -eq $hitForm.Handle) { return $true }
+  if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $Handle -eq $script:detailPopupForm.Handle) { return $true }
   return $false
 }
 
@@ -104,11 +174,30 @@ function Test-WindowCloaked([IntPtr]$Handle) {
   return ($value -ne 0)
 }
 
-# Desktop and shell surfaces span the monitor but must never hide the HUD.
+function Get-UserNotificationState {
+  $state = 0
+  try {
+    $hr = [AiBatteryNative]::SHQueryUserNotificationState([ref]$state)
+    if ($hr -eq 0) { return [int]$state }
+  } catch { }
+  return 0
+}
+
+# Desktop and shell surfaces span the monitor or sit in the topmost band,
+# so they must neither trigger fullscreen hiding nor mask a fullscreen window.
 $script:hudSkipWindowClasses = @(
   "Shell_TrayWnd",
   "Shell_SecondaryTrayWnd",
   "NotifyIconOverflowWindow",
+  "TopLevelWindowForOverflowXamlIsland",
+  "XamlExplorerHostIslandWindow",
+  "EdgeUiInputTopWndClass",
+  "EdgeUiInputWndClass",
+  "ForegroundStaging",
+  "MultitaskingViewFrame",
+  "TaskListThumbnailWnd",
+  "ThumbnailDeviceHelperWnd",
+  "ApplicationManager_DesktopShellWindow",
   "Progman",
   "WorkerW"
 )
@@ -117,30 +206,54 @@ function Test-FullscreenOnHudMonitor {
   if (-not $form -or $form.IsDisposed) { return $false }
   $hudMonitor = [AiBatteryNative]::MonitorFromWindow($form.Handle, [AiBatteryNative]::MONITOR_DEFAULTTONEAREST)
   if ($hudMonitor -eq [IntPtr]::Zero) { return $false }
-  $monitorRect = Get-MonitorRectObject $hudMonitor
-  if (-not $monitorRect) { return $false }
+  $monitorBounds = Get-MonitorBoundsInfo $hudMonitor
+  if (-not $monitorBounds) { return $false }
+  $monitorRect = $monitorBounds.Monitor
+  $workRect = $monitorBounds.Work
 
-  # Walk the Z-order from the top down. Small transient overlays (volume, IME,
-  # Game Bar, browser controls) are ignored so we can still see the fullscreen
-  # window beneath them. A substantial normal window stops the search: any
-  # fullscreen window below it is not the visible fullscreen surface.
+  $foreground = [AiBatteryNative]::GetForegroundWindow()
+  $quns = Get-UserNotificationState
+  if (($quns -eq [AiBatteryNative]::QUNS_BUSY -or
+       $quns -eq [AiBatteryNative]::QUNS_RUNNING_D3D_FULL_SCREEN -or
+       $quns -eq [AiBatteryNative]::QUNS_PRESENTATION_MODE) -and
+      $foreground -ne [IntPtr]::Zero -and
+      (-not (Test-HudWindowHandle $foreground)) -and
+      ([AiBatteryNative]::MonitorFromWindow($foreground, [AiBatteryNative]::MONITOR_DEFAULTTONEAREST) -eq $hudMonitor) -and
+      ($script:hudSkipWindowClasses -notcontains (Get-WindowClassName $foreground))) {
+    return $true
+  }
+
+  # Walk the Z-order from the top down. Transient overlays, click-through
+  # surfaces, and background always-on-top utilities are ignored so we still
+  # detect fullscreen videos, games, and F11 windows beneath them. A
+  # substantial normal interactive window stops the search.
   $handle = [AiBatteryNative]::GetTopWindow([IntPtr]::Zero)
-  for ($scanned = 0; $scanned -lt 400 -and $handle -ne [IntPtr]::Zero; $scanned += 1) {
+  for ($scanned = 0; $scanned -lt 4096 -and $handle -ne [IntPtr]::Zero; $scanned += 1) {
     $next = [AiBatteryNative]::GetWindow($handle, [AiBatteryNative]::GW_HWNDNEXT)
-    # Filter cheapest-first: most windows live on another monitor, so skip the
-    # DWM cloak and class-name lookups until a window is on the HUD monitor.
+    # Filter cheapest-first: most windows are hidden or live on another monitor.
     if ((-not (Test-HudWindowHandle $handle)) -and
         [AiBatteryNative]::IsWindowVisible($handle) -and
+        (-not [AiBatteryNative]::IsIconic($handle)) -and
         ([AiBatteryNative]::MonitorFromWindow($handle, [AiBatteryNative]::MONITOR_DEFAULTTONEAREST) -eq $hudMonitor) -and
         (-not (Test-WindowCloaked $handle)) -and
         ($script:hudSkipWindowClasses -notcontains (Get-WindowClassName $handle))) {
-      $windowRect = Get-WindowRectObject $handle
-      if ($windowRect -and $windowRect.Width -gt 0 -and $windowRect.Height -gt 0) {
-        if (Test-RectCoversMonitor $windowRect $monitorRect) {
-          return $true
-        }
-        if (Test-RectIsSubstantialOnMonitor $windowRect $monitorRect) {
-          return $false
+      $exStyle = [AiBatteryNative]::GetWindowLong($handle, [AiBatteryNative]::GWL_EXSTYLE)
+      if (($exStyle -band [AiBatteryNative]::WS_EX_TRANSPARENT) -eq 0) {
+        $windowRect = Get-WindowVisibleRectObject $handle
+        if ($windowRect -and $windowRect.Width -gt 0 -and $windowRect.Height -gt 0) {
+          if (Test-RectCoversMonitor $windowRect $monitorRect) {
+            $style = [AiBatteryNative]::GetWindowLong($handle, [AiBatteryNative]::GWL_STYLE)
+            $isZoomed = [AiBatteryNative]::IsZoomed($handle)
+            if (-not (Test-WindowIsStandardMaximizedOverAutoHideTaskbar $isZoomed $style $monitorRect $workRect)) {
+              return $true
+            }
+            if (Test-WindowBlocksLowerFullscreen $exStyle ($handle -eq $foreground)) {
+              return $false
+            }
+          } elseif ((Test-RectIsSubstantialOnMonitor $windowRect $monitorRect) -and
+                    (Test-WindowBlocksLowerFullscreen $exStyle ($handle -eq $foreground))) {
+            return $false
+          }
         }
       }
     }
@@ -291,13 +404,16 @@ function Apply-HudHiddenState {
   }
   if ($hidden) {
     Hide-HudMenu
-    if ($hitForm -and -not $hitForm.IsDisposed -and $hitForm.Visible) {
-      [AiBatteryNative]::ShowWindow($hitForm.Handle, [AiBatteryNative]::SW_HIDE) | Out-Null
-      $hitForm.Hide()
+    if (Get-Command Hide-HorizontalDetailPopup -ErrorAction SilentlyContinue) {
+      Hide-HorizontalDetailPopup
     }
-    if ($form -and -not $form.IsDisposed -and $form.Visible) {
+    if ($hitForm -and -not $hitForm.IsDisposed) {
+      [AiBatteryNative]::ShowWindow($hitForm.Handle, [AiBatteryNative]::SW_HIDE) | Out-Null
+      if ($hitForm.Visible) { $hitForm.Hide() }
+    }
+    if ($form -and -not $form.IsDisposed) {
       [AiBatteryNative]::ShowWindow($form.Handle, [AiBatteryNative]::SW_HIDE) | Out-Null
-      $form.Hide()
+      if ($form.Visible) { $form.Hide() }
     }
     return
   }
@@ -313,6 +429,15 @@ function Apply-HudHiddenState {
 }
 
 function Set-HudHiddenForFullscreen([bool]$Hidden) {
+  if ($Hidden -and $script:hudHiddenForFullscreen) {
+    $stillVisible = ($form -and -not $form.IsDisposed -and $form.Visible) -or
+      ($hitForm -and -not $hitForm.IsDisposed -and $hitForm.Visible) -or
+      ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible)
+    if ($stillVisible) {
+      Apply-HudHiddenState
+      return
+    }
+  }
   if ($script:hudHiddenForFullscreen -eq $Hidden) { return }
   $script:hudHiddenForFullscreen = $Hidden
   Apply-HudHiddenState

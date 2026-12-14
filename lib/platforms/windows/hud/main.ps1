@@ -1542,6 +1542,7 @@ function Set-DockedTuiWindowRegion {
 
 function Show-HitForm {
   if (-not $hitForm -or $hitForm.IsDisposed) { return }
+  if ($script:hudHiddenForFullscreen -or $script:hudHiddenForDock) { return }
   Sync-HitFormBounds
   if (-not $hitForm.Visible) {
     $hitForm.Show()
@@ -1746,6 +1747,10 @@ function Update-HorizontalDetailPopupBounds {
 
 function Toggle-HorizontalDetailPopup {
   if (-not $script:hudHorizontalPanel) { return }
+  if ($script:hudHiddenForFullscreen -or $script:hudHiddenForDock) {
+    Hide-HorizontalDetailPopup
+    return
+  }
   if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) {
     Hide-HorizontalDetailPopup
     return
@@ -2003,26 +2008,35 @@ if ($canMove) {
 . (Join-Path $PSScriptRoot "dock.ps1")
 Initialize-HudDockResizeGrip
 
-$script:fullscreenClearCount = 0
+$script:fullscreenClearSinceUtc = [datetime]::MinValue
+$script:lastFullscreenCheckUtc = [datetime]::MinValue
 
 function Update-HudVisibilityForFullscreen {
   if (-not $form -or $form.IsDisposed) { return }
+  $script:lastFullscreenCheckUtc = [datetime]::UtcNow
   if ($script:dockTuiStatusline) {
     # The docked strip is part of the terminal UI. Maximize/fullscreen/snap
     # layouts are repaired by Update-HudDockPlacement instead of hiding it.
+    $script:fullscreenClearSinceUtc = [datetime]::MinValue
     Set-HudHiddenForFullscreen $false
     return
   }
   if (Test-FullscreenOnHudMonitor) {
-    $script:fullscreenClearCount = 0
+    $script:fullscreenClearSinceUtc = [datetime]::MinValue
     Set-HudHiddenForFullscreen $true
     return
   }
   if ($script:hudHiddenForFullscreen) {
-    $script:fullscreenClearCount += 1
-    if ($script:fullscreenClearCount -lt 2) { return }
+    $now = [datetime]::UtcNow
+    if ($script:fullscreenClearSinceUtc -eq [datetime]::MinValue) {
+      $script:fullscreenClearSinceUtc = $now
+      return
+    }
+    if (($now - $script:fullscreenClearSinceUtc).TotalMilliseconds -lt 300) {
+      return
+    }
   }
-  $script:fullscreenClearCount = 0
+  $script:fullscreenClearSinceUtc = [datetime]::MinValue
   Set-HudHiddenForFullscreen $false
   Ensure-HudTopMost
 }
@@ -2061,8 +2075,11 @@ function Update-HudMenuAutoHide {
   }
 }
 
-function Request-FullscreenCheck {
+function Request-FullscreenCheck([bool]$Immediate = $false) {
   if (-not $form -or $form.IsDisposed) { return }
+  if (-not $Immediate -and (([datetime]::UtcNow - $script:lastFullscreenCheckUtc).TotalMilliseconds -lt 40)) {
+    return
+  }
   if ($form.InvokeRequired) {
     if ($script:fullscreenCheckPending) { return }
     $script:fullscreenCheckPending = $true
@@ -2095,7 +2112,7 @@ function Start-FullscreenEventHooks {
           $eventType -eq [AiBatteryNative]::EVENT_SYSTEM_MOVESIZEEND) -and
           $hwnd -eq $script:dockTargetHandle) {
         Set-DockPendingMoveSizeState ($eventType -eq [AiBatteryNative]::EVENT_SYSTEM_MOVESIZESTART)
-        Request-FullscreenCheck
+        Request-FullscreenCheck $true
         return
       }
       # Global reorder/location traffic is noisy and made the dock repeatedly
@@ -2103,7 +2120,14 @@ function Start-FullscreenEventHooks {
       if ($hwnd -ne $script:dockTargetHandle) { return }
     }
     if ($idObject -ne [AiBatteryNative]::OBJID_WINDOW) { return }
-    Request-FullscreenCheck
+    $isImmediate = (
+      $eventType -eq [AiBatteryNative]::EVENT_SYSTEM_FOREGROUND -or
+      $eventType -eq [AiBatteryNative]::EVENT_OBJECT_SHOW -or
+      $eventType -eq [AiBatteryNative]::EVENT_OBJECT_HIDE -or
+      $eventType -eq [AiBatteryNative]::EVENT_OBJECT_CLOAKED -or
+      $eventType -eq [AiBatteryNative]::EVENT_OBJECT_UNCLOAKED
+    )
+    Request-FullscreenCheck $isImmediate
   }
 
   $events = @(
@@ -2194,8 +2218,8 @@ $form.add_Shown({
   if (-not $script:dockTuiStatusline) {
     Resize-HudToContent
   }
-  Show-HitForm
   Update-HudVisibilityForFullscreen
+  Show-HitForm
   Update-HudDockPlacement
   Signal-HudReady
 })

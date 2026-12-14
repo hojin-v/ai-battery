@@ -178,3 +178,90 @@ test("Windows HUD supports user scaling, corner resize geometry, Codex icon over
     lightBackdropBright: true
   });
 });
+
+test("Windows HUD fullscreen detection distinguishes video/game/F11 fullscreen from maximized windows and overlays", { skip: process.platform !== "win32" && !isWsl() }, () => {
+  let hudDir = fileURLToPath(new URL("../lib/platforms/windows/hud", import.meta.url));
+  if (process.platform !== "win32") {
+    const mapped = spawnSync("wslpath", ["-w", hudDir], { encoding: "utf8" });
+    assert.equal(mapped.status, 0, mapped.stderr);
+    hudDir = mapped.stdout.trim();
+  }
+  const ps = [
+    "$ErrorActionPreference = 'Stop'",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    `$source = '${hudDir.replace(/'/g, "''")}'`,
+    ". (Join-Path $source 'native.ps1')",
+    "$tokens = $null; $errors = $null",
+    "$winAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $source 'windowing.ps1'), [ref]$tokens, [ref]$errors)",
+    "if ($errors) { throw ($errors | Out-String) }",
+    "foreach ($s in $winAst.EndBlock.Statements) { if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { Invoke-Expression $s.Extent.Text } }",
+    "$mon = [PSCustomObject]@{ Left = 0; Top = 0; Right = 2560; Bottom = 1440; Width = 2560; Height = 1440 }",
+    "$workWithTaskbar = [PSCustomObject]@{ Left = 0; Top = 0; Right = 2560; Bottom = 1392; Width = 2560; Height = 1392 }",
+    "$workAutoHide = [PSCustomObject]@{ Left = 0; Top = 0; Right = 2560; Bottom = 1438; Width = 2560; Height = 1438 }",
+    "$fullscreenRect = [PSCustomObject]@{ Left = 0; Top = 0; Right = 2560; Bottom = 1440; Width = 2560; Height = 1440 }",
+    "$maximizedWithTaskbarRect = [PSCustomObject]@{ Left = 0; Top = 0; Right = 2560; Bottom = 1392; Width = 2560; Height = 1392 }",
+    "$framedStyle = [AiBatteryNative]::WS_CAPTION -bor [AiBatteryNative]::WS_THICKFRAME",
+    "$borderlessStyle = 0",
+    // Verify SHQueryUserNotificationState P/Invoke succeeds
+    "$quns = Get-UserNotificationState",
+    // Verify real hidden-state behavior hides form, hitForm, and detailPopupForm together
+    "$form = New-Object System.Windows.Forms.Form; $form.ShowInTaskbar = $false; $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.Bounds = [System.Drawing.Rectangle]::new(100, 100, 120, 34)",
+    "$hitForm = New-Object System.Windows.Forms.Form; $hitForm.ShowInTaskbar = $false; $hitForm.FormBorderStyle = 'None'; $hitForm.StartPosition = 'Manual'; $hitForm.Bounds = [System.Drawing.Rectangle]::new(100, 100, 120, 34)",
+    "$script:detailPopupForm = New-Object System.Windows.Forms.Form; $script:detailPopupForm.ShowInTaskbar = $false; $script:detailPopupForm.FormBorderStyle = 'None'; $script:detailPopupForm.StartPosition = 'Manual'; $script:detailPopupForm.Bounds = [System.Drawing.Rectangle]::new(100, 140, 200, 100)",
+    "function Hide-HudMenu { }",
+    "function Hide-HorizontalDetailPopup { if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible) { $script:detailPopupForm.Hide() } }",
+    "function Show-HitForm { if ($hitForm -and -not $hitForm.IsDisposed -and -not $script:hudHiddenForFullscreen -and -not $script:hudHiddenForDock) { $hitForm.Show() } }",
+    "function Sync-HitFormBounds { }",
+    "$script:hudHiddenForFullscreen = $false",
+    "$script:hudHiddenForDock = $false",
+    "$form.Show(); $hitForm.Show(); $script:detailPopupForm.Show()",
+    "$detailRecognized = Test-HudWindowHandle $script:detailPopupForm.Handle",
+    "Set-HudHiddenForFullscreen $true",
+    "$hiddenAll = (-not $form.Visible) -and (-not $hitForm.Visible) -and (-not $script:detailPopupForm.Visible)",
+    "Set-HudHiddenForFullscreen $false",
+    "$restoredMain = $form.Visible -and $hitForm.Visible -and (-not $script:detailPopupForm.Visible)",
+    "$script:detailPopupForm.Dispose(); $hitForm.Dispose(); $form.Dispose()",
+    "@{",
+    "  qunsValid = ($quns -ge 1 -and $quns -le 7);",
+    "  coversFullscreen = (Test-RectCoversMonitor $fullscreenRect $mon);",
+    "  maximizedWithTaskbarNotCovers = (-not (Test-RectCoversMonitor $maximizedWithTaskbarRect $mon));",
+    "  maximizedOverAutoHideExcluded = (Test-WindowIsStandardMaximizedOverAutoHideTaskbar $true $framedStyle $mon $workAutoHide);",
+    "  borderlessFullscreenNotExcluded = (-not (Test-WindowIsStandardMaximizedOverAutoHideTaskbar $false $borderlessStyle $mon $workAutoHide));",
+    "  borderlessZoomedNotExcluded = (-not (Test-WindowIsStandardMaximizedOverAutoHideTaskbar $true $borderlessStyle $mon $workAutoHide));",
+    "  framedOverVisibleTaskbarNotExcluded = (-not (Test-WindowIsStandardMaximizedOverAutoHideTaskbar $true $framedStyle $mon $workWithTaskbar));",
+    "  transparentDoesNotBlock = (-not (Test-WindowBlocksLowerFullscreen ([AiBatteryNative]::WS_EX_TRANSPARENT) $false));",
+    "  toolWindowDoesNotBlock = (-not (Test-WindowBlocksLowerFullscreen ([AiBatteryNative]::WS_EX_TOOLWINDOW) $false));",
+    "  noActivateDoesNotBlock = (-not (Test-WindowBlocksLowerFullscreen ([AiBatteryNative]::WS_EX_NOACTIVATE) $false));",
+    "  backgroundTopMostDoesNotBlock = (-not (Test-WindowBlocksLowerFullscreen ([AiBatteryNative]::WS_EX_TOPMOST) $false));",
+    "  foregroundNormalBlocks = (Test-WindowBlocksLowerFullscreen 0 $true);",
+    "  backgroundNormalBlocks = (Test-WindowBlocksLowerFullscreen 0 $false);",
+    "  detailRecognized = $detailRecognized;",
+    "  hiddenAll = $hiddenAll;",
+    "  restoredMain = $restoredMain",
+    "} | ConvertTo-Json -Compress"
+  ].join("\n");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], {
+    encoding: "utf8", timeout: 30000, windowsHide: true
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
+  assert.deepEqual(JSON.parse(result.stdout.replace(/^\uFEFF/, "").trim()), {
+    qunsValid: true,
+    coversFullscreen: true,
+    maximizedWithTaskbarNotCovers: true,
+    maximizedOverAutoHideExcluded: true,
+    borderlessFullscreenNotExcluded: true,
+    borderlessZoomedNotExcluded: true,
+    framedOverVisibleTaskbarNotExcluded: true,
+    transparentDoesNotBlock: true,
+    toolWindowDoesNotBlock: true,
+    noActivateDoesNotBlock: true,
+    backgroundTopMostDoesNotBlock: true,
+    foregroundNormalBlocks: true,
+    backgroundNormalBlocks: true,
+    detailRecognized: true,
+    hiddenAll: true,
+    restoredMain: true
+  });
+});

@@ -451,4 +451,15 @@ test("Linux and macOS rail HUD options, autostart, process matching, and SVG ren
   assert.match(plistText, /<string>--layout<\/string>\s*<string>rail<\/string>/);
   assert.match(plistText, /<string>--scale<\/string>\s*<string>1\.5<\/string>/);
   macHud.macAutostartDisable("rail");
+
+  // Verify Linux and macOS floating rail HUDs include fullscreen auto-hide logic
+  const linuxRailSrc = fs.readFileSync(path.join(source, "lib/platforms/linux/rail.js"), "utf8");
+  assert.match(linuxRailSrc, /isFullscreenOnRailMonitor/);
+  assert.match(linuxRailSrc, /Gdk\.WindowState\.FULLSCREEN/);
+  assert.match(linuxRailSrc, /setHiddenForFullscreen/);
+  const macRailSrc = fs.readFileSync(path.join(source, "bin/ai-battery-macos-rail.applescript"), "utf8");
+  assert.match(macRailSrc, /use framework "Quartz"/);
+  assert.match(macRailSrc, /isFullscreenOnPanelScreen_/);
+  assert.match(macRailSrc, /CGWindowListCopyWindowInfo/);
+  assert.match(macRailSrc, /orderOut:/);
 });
