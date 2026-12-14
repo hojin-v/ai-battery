@@ -17,8 +17,11 @@ import {
 import {
   claimAutoAttachTrigger,
   listActiveAiSessions,
+  listWindowSharedBarLeases,
   markSharedBarDismissed,
+  migrateSharedBarTab,
   registerAiSession,
+  resolveMigratedTab,
   unregisterAiSession,
   claimSharedBar,
   heartbeatSharedBar,
@@ -1262,6 +1265,133 @@ test("shared bar propagates live tab antigravity accountKey to renderLine across
     stdin.emit("data", "q");
     await running;
     assert.ok(observed.some(o => o?.antigravityAccount?.usageKey === "key_newer" && o?.activeProviders?.has("antigravity")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("single-tab <-> multi-tab transitions migrate bar lease and prevent duplicate shared bars", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-tab-migrate-"));
+  try {
+    const sharedRoot = path.join(root, "shared-bars");
+    const alive = new Set([5001, 5002, 7001]);
+    const isAlive = pid => alive.has(pid);
+
+    // 1. Bar 1 claims lease while WT tab strip is hidden ("single-tab") and pane 1 registers.
+    const now = Date.now();
+    const singleCtx = { window: 98765, tab: "single-tab" };
+    const realCtx = { window: 98765, tab: "42-198744-4-99" };
+    const claimed = claimSharedBar({ root: sharedRoot, context: singleCtx, pid: 5001, startedAt: "t1", now: now - 2000, isAlive });
+    assert.equal(claimed.claimed, true);
+    registerAiSession({
+      root: sharedRoot,
+      context: { ...singleCtx, console: 111, ownerPid: 7001 },
+      provider: "antigravity",
+      persistentOwner: true,
+      now: now - 2000
+    });
+
+    // 2. Even before migration completes, a duplicate bar seeing barPaneCount >= 2 is rejected.
+    const dupReal = claimSharedBar({
+      root: sharedRoot,
+      context: realCtx,
+      pid: 5002,
+      startedAt: "t2",
+      barPaneCount: 2,
+      now: now - 1000,
+      isAlive
+    });
+    assert.equal(dupReal.claimed, false);
+    assert.equal(dupReal.reason, "already-active");
+
+    // 3. Migrating "single-tab" -> "42-198744-4-99" moves lease & sessions and records redirect.
+    const moved = migrateSharedBarTab({
+      root: sharedRoot,
+      window: 98765,
+      fromTab: "single-tab",
+      toTab: "42-198744-4-99",
+      pid: 5001,
+      startedAt: "t1",
+      now: now - 500,
+      isAlive
+    });
+    assert.equal(moved.migrated, true);
+    assert.equal(isSharedBarActive({ root: sharedRoot, context: realCtx, now, isAlive }).active, true);
+    assert.equal(isSharedBarActive({ root: sharedRoot, context: singleCtx, now, isAlive }).active, false);
+    assert.equal(resolveMigratedTab({ root: sharedRoot, context: singleCtx, now }), "42-198744-4-99");
+    assert.equal(listActiveAiSessions({ root: sharedRoot, context: realCtx, now, isAlive }).length, 1);
+
+    // 4. Reverse duplicate guard: claiming "single-tab" while another live bar exists in the window is rejected.
+    const dupSingle = claimSharedBar({
+      root: sharedRoot,
+      context: singleCtx,
+      pid: 5002,
+      startedAt: "t2",
+      now,
+      isAlive
+    });
+    assert.equal(dupSingle.claimed, false);
+    assert.equal(dupSingle.reason, "already-active");
+    assert.equal(listWindowSharedBarLeases({ root: sharedRoot, window: 98765, now, isAlive }).length, 1);
+
+    // 5. paneUsageDecision follows migrated.json AND refuses to trigger when barPaneCount > 0.
+    let triggers = 0;
+    const migratedPane = paneUsageDecision("antigravity", {
+      env: { AI_BATTERY_STATE_DIR: root, AI_BATTERY_SPLIT_BAR: "auto" },
+      platform: "win32",
+      resolveContext: () => ({
+        window: 98765,
+        tab: "single-tab",
+        console: 111,
+        ownerPid: 7001,
+        persistentOwner: true,
+        foreground: true,
+        paneCount: 3,
+        barPaneCount: 1
+      }),
+      resolveTrigger: () => ({ key: "f24", vk: 0x87 }),
+      triggerAttach: () => { triggers += 1; return true; },
+      isAlive: () => true
+    });
+    assert.equal(migratedPane.sharedBar, true);
+    assert.equal(migratedPane.showUsage, false);
+    assert.equal(triggers, 0);
+
+    // Even with no lease on a different tab, barPaneCount > 0 blocks F24 re-attach.
+    const blockedByUiBar = paneUsageDecision("antigravity", {
+      env: { AI_BATTERY_STATE_DIR: root, AI_BATTERY_SPLIT_BAR: "auto" },
+      platform: "win32",
+      resolveContext: () => ({
+        window: 98766,
+        tab: "tab-fresh",
+        console: 222,
+        ownerPid: 7001,
+        persistentOwner: true,
+        foreground: true,
+        paneCount: 3,
+        barPaneCount: 1
+      }),
+      resolveTrigger: () => ({ key: "f24", vk: 0x87 }),
+      triggerAttach: () => { triggers += 1; return true; },
+      isAlive: () => true
+    });
+    assert.equal(blockedByUiBar.sharedBar, false);
+    assert.equal(triggers, 0);
+
+    // 6. PaneContext.cs TriggerAttach must check CountBarPanes(panes) > 0 before sending F24.
+    const cs = fs.readFileSync(new URL("../vendor/PaneContext.cs", import.meta.url), "utf8");
+    assert.match(cs, /CountBarPanes\(panes\) > 0.*bar-already-present/);
+
+    // 7. registerAiSession skips redundant unchanged persistent writes within minRewriteIntervalMs
+    //    but writes immediately when account or geometry changes.
+    const sessCtx = { window: 98765, tab: "42-198744-4-99", console: 555, ownerPid: 7001, startedAt: "st-1", accountId: "acct_1", accountKey: "key_1" };
+    const firstReg = registerAiSession({ root: sharedRoot, context: sessCtx, provider: "antigravity", persistentOwner: true, cols: 80, now: now + 100 });
+    assert.equal(Boolean(firstReg.skipped), false);
+    const secondReg = registerAiSession({ root: sharedRoot, context: sessCtx, provider: "antigravity", persistentOwner: true, cols: 80, now: now + 2000 });
+    assert.equal(secondReg.skipped, true);
+    const changedAcct = registerAiSession({ root: sharedRoot, context: { ...sessCtx, accountId: "acct_2", accountKey: "key_2" }, provider: "antigravity", persistentOwner: true, cols: 80, now: now + 3000 });
+    assert.equal(Boolean(changedAcct.skipped), false);
+    assert.equal(changedAcct.record.accountKey, "key_2");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

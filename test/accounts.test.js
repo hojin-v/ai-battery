@@ -8,10 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import { deriveAccountUsageKey, parseAgyCredential, syncAgySettingsGcp } from "../lib/accounts/token.js";
 import { createVaultCipher } from "../lib/accounts/vault.js";
-import { normalizePlanLabel, parseAgyUsageJson, parseQuotaSummaryApi, resolvePlanFromCodeAssist, summaryFromQuotas } from "../lib/accounts/quota.js";
+import { fetchQuotaViaAgyCli, normalizePlanLabel, parseAgyUsageJson, parseQuotaSummaryApi, resolvePlanFromCodeAssist, summaryFromQuotas } from "../lib/accounts/quota.js";
 import { createAccountService } from "../lib/accounts/service.js";
+import { createAgySessionIpc } from "../lib/accounts/session-ipc.js";
 import { formatGroupLabel, renderAccountsMarkdown, renderAccountsTable } from "../lib/accounts/render.js";
-import { buildResumeArgs } from "../bin/ai-battery-agy-supervisor.js";
+import { buildResumeArgs, extractInitialConversationId } from "../bin/ai-battery-agy-supervisor.js";
 
 const CLI = fileURLToPath(new URL("../bin/ai-battery.js", import.meta.url));
 const SUPERVISOR = fileURLToPath(new URL("../bin/ai-battery-agy-supervisor.js", import.meta.url));
@@ -953,4 +954,145 @@ test("account service normalizes legacy Starter Quota plan, keeps Gemini summary
   assert.equal(afterStatusline.weekly.remainingPercent, 72);
   assert.equal(afterStatusline.limitGroup, "Gemini Models");
   assert.equal(afterStatusline.groups.length, 2);
+});
+
+test("empty agy session stays empty on account switch instead of opening --continue, while active sessions resume", (t) => {
+  const f = makeFixture(t);
+  assert.deepEqual(
+    buildResumeArgs(["--dangerously-skip-permissions"], null),
+    ["--dangerously-skip-permissions"]
+  );
+  assert.deepEqual(
+    buildResumeArgs(["--dangerously-skip-permissions", "-c"], null, { preserveContinue: true }),
+    ["--dangerously-skip-permissions", "--continue"]
+  );
+  assert.deepEqual(
+    buildResumeArgs(["--dangerously-skip-permissions", "-c"], null, { preserveContinue: false }),
+    ["--dangerously-skip-permissions"]
+  );
+  assert.equal(extractInitialConversationId(["--dangerously-skip-permissions", "--resume", "conv-init"]), "conv-init");
+  assert.equal(extractInitialConversationId(["--conversation=conv-eq"]), "conv-eq");
+  assert.equal(extractInitialConversationId(["--dangerously-skip-permissions"]), null);
+
+  // End-to-end supervisor test: empty session switches cleanly without --continue or --resume.
+  const runsFile = path.join(f.root, "empty-runs.json");
+  const fakeAgy = path.join(f.root, "fake-empty-agy.mjs");
+  fs.writeFileSync(fakeAgy, `
+import fs from "node:fs";
+import path from "node:path";
+import { createAgySessionIpc } from ${JSON.stringify(fileURLToPath(new URL("../lib/accounts/session-ipc.js", import.meta.url)))};
+
+const runsFile = ${JSON.stringify(runsFile)};
+const runs = fs.existsSync(runsFile) ? JSON.parse(fs.readFileSync(runsFile, "utf8")) : [];
+runs.push(process.argv.slice(2));
+fs.writeFileSync(runsFile, JSON.stringify(runs));
+
+const sessionId = process.env.AI_BATTERY_AGY_SESSION;
+if (runs.length === 1 && sessionId) {
+  const ipc = createAgySessionIpc(path.join(process.env.AI_BATTERY_STATE_DIR, "agy-sessions"));
+  ipc.triggerReload({ sessionId, accountId: "acct_next", alias: "sub1", conversationId: null, signalNow: false });
+  process.exit(0);
+}
+process.exit(0);
+`, "utf8");
+
+  const res = spawnSync(process.execPath, [SUPERVISOR, "--", fakeAgy, "--dangerously-skip-permissions"], {
+    env: f.env,
+    encoding: "utf8",
+    timeout: 10000
+  });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  const runs = JSON.parse(fs.readFileSync(runsFile, "utf8"));
+  assert.equal(runs.length, 2);
+  assert.deepEqual(runs[0], ["--dangerously-skip-permissions"]);
+  assert.deepEqual(runs[1], ["--dangerously-skip-permissions"]);
+});
+
+test("split-pane account switch reloads all live agy sessions and preserves each pane's conversation or empty state", (t) => {
+  const f = makeFixture(t);
+  const ipc = createAgySessionIpc(path.join(f.stateDir, "agy-sessions"));
+  ipc.registerSession({
+    sessionId: "agy-pane-left",
+    childPid: 999991,
+    supervisorPid: process.pid,
+    cwd: "/work/project-a",
+    args: ["--dangerously-skip-permissions"],
+    conversationId: null,
+    resetConversation: true
+  });
+  ipc.registerSession({
+    sessionId: "agy-pane-right",
+    childPid: 999992,
+    supervisorPid: process.pid,
+    cwd: "/work/project-b",
+    args: ["--dangerously-skip-permissions"],
+    conversationId: "conv-right-123",
+    resetConversation: true
+  });
+
+  // Clearing a conversation (e.g. /new in left pane after previously chatting) resets conversationId to null.
+  ipc.updateSessionContext("agy-pane-left", { conversationId: "conv-old" });
+  assert.equal(ipc.readSession("agy-pane-left").conversationId, "conv-old");
+  ipc.updateSessionContext("agy-pane-left", { conversationId: null, clearConversation: true });
+  assert.equal(ipc.readSession("agy-pane-left").conversationId, null);
+  assert.equal(ipc.readSession("agy-pane-left").hasObservedStatusline, true);
+
+  // Broadcast reload (no sessionId) targets BOTH panes with each pane's own conversationId.
+  const broadcast = ipc.triggerReload({ accountId: "acct_next", alias: "sub2", signalNow: false });
+  assert.equal(broadcast.sessions.length, 2);
+  const leftReq = ipc.consumeSwitchRequest("agy-pane-left");
+  const rightReq = ipc.consumeSwitchRequest("agy-pane-right");
+  assert.equal(leftReq.accountId, "acct_next");
+  assert.equal(leftReq.conversationId, null);
+  assert.equal(rightReq.accountId, "acct_next");
+  assert.equal(rightReq.conversationId, "conv-right-123");
+
+  // Inside-session reload (allSessions + deferSessionId) marks only the caller deferred while targeting sibling too.
+  const deferred = ipc.triggerReload({
+    allSessions: true,
+    deferSessionId: "agy-pane-left",
+    accountId: "acct_third",
+    alias: "sub3",
+    signalNow: false
+  });
+  assert.equal(deferred.sessions.length, 2);
+  assert.equal(deferred.sessions.find(s => s.sessionId === "agy-pane-left").deferred, true);
+  assert.equal(deferred.sessions.find(s => s.sessionId === "agy-pane-right").deferred, false);
+});
+
+test("vault preserves login installation_id and isolated quota queries reuse the account installation_id", (t) => {
+  const f = makeFixture(t);
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    platform: "linux",
+    env: f.env,
+    keyringAdapter: f.keyringAdapter
+  });
+  const vault = service.getVault();
+  const preferredId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const reg = vault.loadRegistry();
+  const savedId = vault.ensureAccountInstallationId(reg, "acct_custom_1", { preferredInstallId: preferredId });
+  assert.equal(savedId, preferredId);
+  assert.equal(vault.readAccountInstallationId("acct_custom_1"), preferredId);
+
+  if (process.platform === "linux") {
+    const observedFile = path.join(f.root, "observed-install-id.txt");
+    const fakeBin = path.join(f.root, "fake-agy-usage.sh");
+    fs.writeFileSync(fakeBin, `#!/bin/sh
+cat "$HOME/.gemini/antigravity-cli/installation_id" > ${JSON.stringify(observedFile)} 2>/dev/null || true
+printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}'
+`, { mode: 0o755 });
+    const quota = fetchQuotaViaAgyCli({
+      agyBin: fakeBin,
+      tokenRaw: Buffer.from(makeCredential({ email: "iso@example.com", sub: "sub-iso", refreshToken: "rt-iso" }), "utf8"),
+      installationId: preferredId,
+      isolated: true,
+      env: f.env,
+      platform: "linux"
+    });
+    assert.equal(quota.fiveHour.remainingPercent, 80);
+    assert.equal(fs.readFileSync(observedFile, "utf8").trim(), preferredId);
+  }
 });

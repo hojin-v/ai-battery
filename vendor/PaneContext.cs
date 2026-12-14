@@ -153,17 +153,57 @@ internal static class PaneContext
 
     private static int ActiveTabPaneCount(IntPtr window)
     {
+        int bars;
+        return ActiveTabPaneCounts(window, out bars);
+    }
+
+    private static int CountBarPanes(AutomationElementCollection panes)
+    {
+        int bars = 0;
+        if (panes == null) return 0;
+        foreach (AutomationElement pane in panes)
+        {
+            try
+            {
+                if (string.Equals(pane.Current.Name, "AI Battery Bar", StringComparison.OrdinalIgnoreCase))
+                {
+                    bars++;
+                }
+            }
+            catch { }
+        }
+        return bars;
+    }
+
+    private static int ActiveTabPaneCounts(IntPtr window, out int barPaneCount)
+    {
+        barPaneCount = 0;
         try
         {
             var root = AutomationElement.FromHandle(window);
             var panes = root.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
-            return panes != null ? panes.Count : 0;
+            if (panes == null) return 0;
+            barPaneCount = CountBarPanes(panes);
+            return panes.Count;
         }
         catch
         {
             return 0;
         }
+    }
+
+    private static string FormatJsonStringArray(List<string> items)
+    {
+        if (items == null || items.Count == 0) return "[]";
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append(",");
+            sb.Append("\"").Append(items[i].Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\"");
+        }
+        sb.Append("]");
+        return sb.ToString();
     }
 
     private static bool TryFocusedPaneBounds(IntPtr window, out int paneLeft, out int paneTop, out int paneRight, out int paneBottom, out int paneCount)
@@ -244,27 +284,35 @@ internal static class PaneContext
         }
     }
 
-    private static string SelectedTab(IntPtr window)
+    private static string GetTabInfo(IntPtr window, out List<string> tabIds)
     {
+        tabIds = new List<string>();
         for (int attempt = 0; attempt < 2; attempt++)
         {
+            tabIds = new List<string>();
             try
             {
                 var root = AutomationElement.FromHandle(window);
                 var tabs = root.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
                 string firstTab = "";
+                string selectedTab = "";
                 int count = 0;
                 foreach (AutomationElement tab in tabs)
                 {
                     count++;
                     var rid = string.Join("-", Array.ConvertAll(tab.GetRuntimeId(), value => value.ToString()));
+                    if (!string.IsNullOrEmpty(rid)) tabIds.Add(rid);
                     if (count == 1) firstTab = rid;
                     object pattern;
-                    if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) &&
+                    if (string.IsNullOrEmpty(selectedTab) &&
+                        tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) &&
                         ((SelectionItemPattern)pattern).Current.IsSelected)
-                        return rid;
+                    {
+                        selectedTab = rid;
+                    }
                 }
+                if (!string.IsNullOrEmpty(selectedTab)) return selectedTab;
                 if (count == 1 && firstTab.Length > 0) return firstTab;
                 // When WT hides the tab strip (alwaysShowTabs: false, Focus Mode, Fullscreen),
                 // there is exactly one tab with 0 TabItem UIA elements.
@@ -274,6 +322,12 @@ internal static class PaneContext
             if (attempt == 0) Thread.Sleep(30);
         }
         return "";
+    }
+
+    private static string SelectedTab(IntPtr window)
+    {
+        List<string> ignored;
+        return GetTabInfo(window, out ignored);
     }
 
     private static bool AnyModifierHeld()
@@ -760,6 +814,7 @@ internal static class PaneContext
             return "{\"triggered\":false,\"reason\":\"uia-failed\"}";
         }
         if (beforePaneCount < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+        if (CountBarPanes(panes) > 0) return "{\"triggered\":false,\"reason\":\"bar-already-present\"}";
 
         // Snapshot the currently focused pane BEFORE sending F24 so we can restore
         // focus to the exact pane the user is working in (e.g. a newly opened split pane)
@@ -778,6 +833,7 @@ internal static class PaneContext
                         new PropertyCondition(AutomationElement.ClassNameProperty, "TermControl"));
                     beforePaneCount = panes != null ? panes.Count : 0;
                     if (beforePaneCount < requiredPanes) return "{\"triggered\":false,\"reason\":\"not-split\"}";
+                    if (CountBarPanes(panes) > 0) return "{\"triggered\":false,\"reason\":\"bar-already-present\"}";
                     focusedBefore = FindFocusedPane(root, panes);
                 }
                 catch { }
@@ -1110,8 +1166,10 @@ internal static class PaneContext
                 if (long.TryParse(args[1], out hwnd) && hwnd != 0)
                 {
                     var target = new IntPtr(hwnd);
-                    var tab = SelectedTab(target);
-                    var paneCount = ActiveTabPaneCount(target);
+                    List<string> tabIds;
+                    var tab = GetTabInfo(target, out tabIds);
+                    int barPaneCount;
+                    var paneCount = ActiveTabPaneCounts(target, out barPaneCount);
                     Rect clientRect;
                     bool hasClientRect = GetClientRect(target, out clientRect);
                     int clientWidth = hasClientRect ? Math.Max(0, clientRect.Right - clientRect.Left) : 0;
@@ -1120,7 +1178,9 @@ internal static class PaneContext
                     try { uint d = GetDpiForWindow(target); if (d >= 72) dpi = d; } catch { }
                     result = "{\"window\":" + hwnd +
                         ",\"tab\":\"" + tab +
-                        "\",\"paneCount\":" + paneCount +
+                        "\",\"tabs\":" + FormatJsonStringArray(tabIds) +
+                        ",\"paneCount\":" + paneCount +
+                        ",\"barPaneCount\":" + barPaneCount +
                         ",\"foreground\":" + (GetForegroundWindow() == target ? "true" : "false") +
                         ",\"clientWidth\":" + clientWidth +
                         ",\"clientHeight\":" + clientHeight +
@@ -1153,10 +1213,13 @@ internal static class PaneContext
                             started = process.StartTime.ToUniversalTime().Ticks.ToString();
                     }
                     catch { started = ""; }
-                    var tab = includeTab ? SelectedTab(window) : "";
+                    List<string> tabIds = new List<string>();
+                    var tab = includeTab ? GetTabInfo(window, out tabIds) : "";
                     int paneLeft = 0, paneTop = 0, paneRight = 0, paneBottom = 0, measuredPaneCount = 0;
                     bool paneRectKnown = includeTab && TryFocusedPaneBounds(window, out paneLeft, out paneTop, out paneRight, out paneBottom, out measuredPaneCount);
-                    var paneCount = measuredPaneCount > 0 ? measuredPaneCount : (includePaneCount ? ActiveTabPaneCount(window) : 0);
+                    int barPaneCount = 0;
+                    int activeCounts = (includePaneCount || includeTab) ? ActiveTabPaneCounts(window, out barPaneCount) : 0;
+                    var paneCount = measuredPaneCount > 0 ? measuredPaneCount : activeCounts;
                     var columns = ConsoleViewportColumns();
                     Rect clientRect;
                     bool hasClientRect = GetClientRect(window, out clientRect);
@@ -1174,6 +1237,7 @@ internal static class PaneContext
                         ",\"clientHeight\":" + clientHeight +
                         ",\"dpi\":" + dpi +
                         ",\"paneCount\":" + paneCount +
+                        ",\"barPaneCount\":" + barPaneCount +
                         ",\"paneRectKnown\":" + (paneRectKnown ? "true" : "false") +
                         ",\"paneLeft\":" + paneLeft +
                         ",\"paneTop\":" + paneTop +
@@ -1181,6 +1245,7 @@ internal static class PaneContext
                         ",\"paneBottom\":" + paneBottom +
                         ",\"foreground\":" + (GetForegroundWindow() == window ? "true" : "false") +
                         ",\"visible\":" + (IsWindowVisible(console) ? "true" : "false") +
+                        ",\"tabs\":" + FormatJsonStringArray(tabIds) +
                         ",\"tab\":\"" + tab + "\"}";
                     break;
                 }

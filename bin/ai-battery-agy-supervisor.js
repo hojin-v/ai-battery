@@ -33,11 +33,30 @@ function parseSupervisorArgs(argv) {
   return { command: cmd[0], args: cmd.slice(1) };
 }
 
-export function buildResumeArgs(originalArgs, conversationId) {
-  const kept = [];
+export function extractInitialConversationId(originalArgs) {
   for (let i = 0; i < originalArgs.length; i += 1) {
     const arg = originalArgs[i];
-    if (["-c", "--continue"].includes(arg)) continue;
+    if (["-r", "--resume", "--conversation"].includes(arg)) {
+      const value = String(originalArgs[i + 1] || "").trim();
+      if (value && !value.startsWith("-")) return value;
+      i += 1;
+      continue;
+    }
+    const eqMatch = String(arg || "").match(/^--(?:resume|conversation)=(.+)$/);
+    if (eqMatch && eqMatch[1].trim()) return eqMatch[1].trim();
+  }
+  return null;
+}
+
+export function buildResumeArgs(originalArgs, conversationId, { preserveContinue = false } = {}) {
+  const kept = [];
+  let hadContinue = false;
+  for (let i = 0; i < originalArgs.length; i += 1) {
+    const arg = originalArgs[i];
+    if (["-c", "--continue"].includes(arg)) {
+      hadContinue = true;
+      continue;
+    }
     if (["-r", "--resume", "--conversation", "-i", "--prompt-interactive"].includes(arg)) {
       i += 1;
       continue;
@@ -48,7 +67,10 @@ export function buildResumeArgs(originalArgs, conversationId) {
   if (conversationId) {
     return [...kept, "--resume", conversationId];
   }
-  return [...kept, "--continue"];
+  if (hadContinue && preserveContinue) {
+    return [...kept, "--continue"];
+  }
+  return kept;
 }
 
 function resolveLaunch(command, args) {
@@ -79,6 +101,7 @@ export async function runSupervisor(argv = process.argv.slice(2)) {
   const ipc = createAgySessionIpc(path.join(stateDir(), "agy-sessions"));
   const sessionId = ipc.newSessionId();
   let currentArgs = [...initialArgs];
+  let currentConversationId = extractInitialConversationId(initialArgs);
   let activeChild = null;
   let lastResult = { code: 0, signal: null };
 
@@ -108,7 +131,9 @@ export async function runSupervisor(argv = process.argv.slice(2)) {
           childPid,
           supervisorPid: process.pid,
           cwd: process.cwd(),
-          args: initialArgs
+          args: initialArgs,
+          conversationId: currentConversationId,
+          resetConversation: true
         });
       });
       activeChild = null;
@@ -118,13 +143,21 @@ export async function runSupervisor(argv = process.argv.slice(2)) {
 
       const latest = ipc.readSession(sessionId);
       const conversationId = req.conversationId || latest?.conversationId || null;
+      const preserveContinue = !latest?.hasObservedStatusline;
       const label = req.alias || req.accountId || (cliLanguage() === "ko" ? "다음 계정" : "next account");
       if (process.stderr.isTTY) {
-        process.stderr.write(cliLanguage() === "ko"
-          ? `\n↻ agy 계정을 전환했습니다: ${label} — 세션을 이어서 실행합니다...\n`
-          : `\n↻ Switched agy account to ${label} — resuming session...\n`);
+        if (conversationId) {
+          process.stderr.write(cliLanguage() === "ko"
+            ? `\n↻ agy 계정을 전환했습니다: ${label} — 세션을 이어서 실행합니다...\n`
+            : `\n↻ Switched agy account to ${label} — resuming session...\n`);
+        } else {
+          process.stderr.write(cliLanguage() === "ko"
+            ? `\n↻ agy 계정을 전환했습니다: ${label} — 새 세션을 다시 시작합니다...\n`
+            : `\n↻ Switched agy account to ${label} — starting fresh session...\n`);
+        }
       }
-      currentArgs = buildResumeArgs(initialArgs, conversationId);
+      currentConversationId = conversationId;
+      currentArgs = buildResumeArgs(initialArgs, conversationId, { preserveContinue });
     }
   } finally {
     process.off("SIGINT", onSigint);
