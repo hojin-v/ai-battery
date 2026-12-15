@@ -443,16 +443,81 @@ function Update-HudFromSnapshot($Snapshot) {
   Update-HudVisibilityForFullscreen
 }
 
+$script:lastPumpUtc = [datetime]::UtcNow
+$script:resumeGraceUntilUtc = [datetime]::MinValue
+
+function Handle-HudSystemResume {
+  $now = [datetime]::UtcNow
+  $script:lastPumpUtc = $now
+  $script:resumeGraceUntilUtc = $now.AddSeconds(15)
+  $script:lastFetchStartUtc = [datetime]::MinValue
+  if (Get-Command Reset-WslFallbackBackoff -ErrorAction SilentlyContinue) {
+    Reset-WslFallbackBackoff
+  }
+  if (Get-Command Stop-SnapshotFetch -ErrorAction SilentlyContinue) {
+    Stop-SnapshotFetch
+  }
+  $script:forceNextSnapshotFetch = $true
+  if ($form -and -not $form.IsDisposed) {
+    if (-not $script:dockTuiStatusline) {
+      if (Get-Command Get-OnScreenPoint -ErrorAction SilentlyContinue) {
+        try {
+          $onScreen = Get-OnScreenPoint ([int]$form.Left) ([int]$form.Top) ([int]$form.Width) ([int]$form.Height)
+          if ($onScreen.X -ne $form.Left -or $onScreen.Y -ne $form.Top) {
+            $form.Location = $onScreen
+          }
+        } catch { }
+      }
+      if (Get-Command Sync-HitFormBounds -ErrorAction SilentlyContinue) {
+        try { Sync-HitFormBounds } catch { }
+      }
+      if (Get-Command Ensure-HudTopMost -ErrorAction SilentlyContinue) {
+        try { Ensure-HudTopMost } catch { }
+      }
+    }
+    try { $form.Invalidate($true) } catch { }
+    if ($script:horizontalPaintPanel -and -not $script:horizontalPaintPanel.IsDisposed) {
+      try { $script:horizontalPaintPanel.Invalidate() } catch { }
+    }
+    if ($script:dockTuiPaintPanel -and -not $script:dockTuiPaintPanel.IsDisposed) {
+      try { $script:dockTuiPaintPanel.Invalidate() } catch { }
+    }
+  }
+}
+
 function Invoke-HudPump {
   # Everything here must return quickly: this runs on the UI thread, and the
   # actual data fetch happens on a background runspace.
+  $now = [datetime]::UtcNow
+  if ($null -eq $script:lastPumpUtc -or $script:lastPumpUtc -eq [datetime]::MinValue) {
+    $script:lastPumpUtc = $now
+  } else {
+    $pumpGap = ($now - $script:lastPumpUtc).TotalSeconds
+    $script:lastPumpUtc = $now
+    $resumeThreshold = [math]::Max(15, 3 * [math]::Max(1, $Interval))
+    if ($pumpGap -gt $resumeThreshold) {
+      Handle-HudSystemResume
+    } elseif ($pumpGap -lt -5) {
+      # System clock stepped backwards (e.g. NTP sync after wake); reset timers so polling never stalls.
+      $script:lastFetchStartUtc = [datetime]::MinValue
+      if (Get-Command Reset-WslFallbackBackoff -ErrorAction SilentlyContinue) {
+        Reset-WslFallbackBackoff
+      }
+    }
+  }
+
+  if ($null -ne $script:lastFetchStartUtc -and ($now - $script:lastFetchStartUtc).TotalSeconds -lt 0) {
+    $script:lastFetchStartUtc = [datetime]::MinValue
+  }
+
   if ($script:fetchPowerShell -and -not $script:fetchHandle.IsCompleted -and
-      ([datetime]::UtcNow - $script:lastFetchStartUtc).TotalSeconds -gt 30) {
+      ($now - $script:lastFetchStartUtc).TotalSeconds -gt 30) {
     Stop-SnapshotFetch
   }
 
   $fresh = Complete-SnapshotFetch
   if ($fresh) {
+    $script:resumeGraceUntilUtc = [datetime]::MinValue
     $merged = Merge-HudSnapshot $fresh $script:latestSnapshot
     $script:latestSnapshot = $merged
     Write-HudSnapshot $merged
@@ -465,14 +530,17 @@ function Invoke-HudPump {
     return
   }
 
-  $current = Get-CurrentHudSnapshot $script:latestSnapshot
-  if ($current -and -not [object]::ReferenceEquals($current, $script:latestSnapshot)) {
-    $script:latestSnapshot = $current
-    Update-HudFromSnapshot $current
+  $inResumeGrace = ($null -ne $script:resumeGraceUntilUtc -and $script:resumeGraceUntilUtc -ne [datetime]::MinValue -and $now -lt $script:resumeGraceUntilUtc)
+  if (-not $inResumeGrace) {
+    $current = Get-CurrentHudSnapshot $script:latestSnapshot
+    if ($current -and -not [object]::ReferenceEquals($current, $script:latestSnapshot)) {
+      $script:latestSnapshot = $current
+      Update-HudFromSnapshot $current
+    }
   }
 
   if (-not $script:fetchPowerShell -and
-      ($script:forceNextSnapshotFetch -or ([datetime]::UtcNow - $script:lastFetchStartUtc).TotalSeconds -ge [math]::Max(1, $Interval))) {
+      ($script:forceNextSnapshotFetch -or ($now - $script:lastFetchStartUtc).TotalSeconds -ge [math]::Max(1, $Interval))) {
     $script:forceNextSnapshotFetch = $false
     Start-SnapshotFetch
   }

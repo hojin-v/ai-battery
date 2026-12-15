@@ -220,10 +220,15 @@ test("Windows HUD launcher and PowerShell scripts maintain safety and consistenc
   assert.match(mainPs1, /function Write-HudTextAtomic/);
   assert.match(mainPs1, /Write-HudTextAtomic \(Get-HudSnapshotPath\)/);
   assert.match(mainPs1, /\$Result\.provider -eq "antigravity" -and -not \$Result\.primary\.windowMinutes -and \$Result\.primary\.id/);
+  assert.match(mainPs1, /add_PowerModeChanged/);
+  assert.match(mainPs1, /remove_PowerModeChanged/);
+  assert.match(mainPs1, /\[string\]\$FallbackCliPathBase64 = ""/);
 
   assert.match(snapshotPs1, /if \(-not \$Snapshot -or \$null -eq \$Snapshot\.results\)/);
   assert.match(snapshotPs1, /\$shouldWriteSnapshot = \$false/);
+  assert.match(snapshotPs1, /function Invoke-WslOrFallbackRaw/);
   assert.match(controlsPs1, /if \(\$texts\.Rows\.Count -eq 0\)/);
+  assert.match(controlsPs1, /function Handle-HudSystemResume/);
 });
 
 test("Windows rail HUD overrides WM_GETMINMAXINFO and sizes width dynamically to rendered content", () => {

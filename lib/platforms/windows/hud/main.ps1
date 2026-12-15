@@ -5,6 +5,7 @@
   [string]$Mode = $(if ($env:AI_BATTERY_HUD_MODE) { $env:AI_BATTERY_HUD_MODE } elseif ($env:CLAUDEX_BATTERY_HUD_MODE) { $env:CLAUDEX_BATTERY_HUD_MODE } else { "icon" }),
   [string]$BatteryCommand = $(if ($env:AI_BATTERY_COMMAND) { $env:AI_BATTERY_COMMAND } elseif ($env:CLAUDEX_BATTERY_COMMAND) { $env:CLAUDEX_BATTERY_COMMAND } else { "ai-battery --json" }),
   [string]$BatteryCommandBase64 = "",
+  [string]$FallbackCliPathBase64 = "",
   [string]$InitialJsonBase64 = "",
   [int]$Width = 282,
   [double]$Scale = $(if ($env:AI_BATTERY_HUD_SCALE) { [double]$env:AI_BATTERY_HUD_SCALE } elseif ($env:CLAUDEX_BATTERY_HUD_SCALE) { [double]$env:CLAUDEX_BATTERY_HUD_SCALE } else { 0.0 }),
@@ -92,6 +93,15 @@ if (-not [string]::IsNullOrWhiteSpace($BatteryCommandBase64)) {
     $BatteryCommand = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($BatteryCommandBase64))
   } catch {
     # Fall back to BatteryCommand/env defaults; the HUD can still show an error row.
+  }
+}
+
+$script:fallbackCliPath = ""
+if (-not [string]::IsNullOrWhiteSpace($FallbackCliPathBase64)) {
+  try {
+    $script:fallbackCliPath = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($FallbackCliPathBase64))
+  } catch {
+    $script:fallbackCliPath = ""
   }
 }
 
@@ -1568,7 +1578,12 @@ function Get-BatteryBaseCommand {
 $script:hudAccountRefreshInFlight = $false
 
 function Request-HudManualRefresh {
-  try { Request-HudSnapshotRefresh } catch { }
+  try {
+    if (Get-Command Reset-WslFallbackBackoff -ErrorAction SilentlyContinue) {
+      Reset-WslFallbackBackoff
+    }
+    Request-HudSnapshotRefresh
+  } catch { }
   $agy = if ($script:latestSnapshot) { Get-Provider $script:latestSnapshot "antigravity" } else { $null }
   $hasStoredAccounts = [bool]($agy -and $agy.accounts -and $agy.accounts.supported -and ([int]$agy.accounts.count -gt 0))
   if ($hasStoredAccounts -and -not $script:hudAccountRefreshInFlight) {
@@ -1651,17 +1666,33 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
   } else {
     "$baseCmd acc use $TargetId --provider $prov --json"
   }
+  $fallbackNode = ""
+  $fallbackCliPaths = @()
+  if ($UseWsl -and $Action -eq "refresh" -and (Get-Command Resolve-WindowsFallbackSpec -ErrorAction SilentlyContinue)) {
+    $spec = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
+    if ($spec) {
+      $fallbackNode = [string]$spec.NodePath
+      $fallbackCliPaths = @($spec.CliPaths)
+    }
+  }
   $ps = [powershell]::Create()
   $null = $ps.AddScript({
-    param($FullCmd, $UseWslShell)
+    param($FullCmd, $UseWslShell, $IsRefreshAction, $ProviderArg, $FallbackNode, $FallbackCliPaths)
     try {
       if ($UseWslShell) {
         & wsl.exe bash -lc "$FullCmd >/dev/null 2>&1" | Out-Null
+        if ($LASTEXITCODE -ne 0 -and $IsRefreshAction -and -not [string]::IsNullOrWhiteSpace($FallbackNode) -and $FallbackCliPaths) {
+          foreach ($cliPath in @($FallbackCliPaths)) {
+            if ([string]::IsNullOrWhiteSpace($cliPath)) { continue }
+            & $FallbackNode $cliPath acc refresh --all --provider $ProviderArg --json >$null 2>$null
+            if ($LASTEXITCODE -eq 0) { break }
+          }
+        }
       } else {
         Invoke-Expression "$FullCmd >`$null 2>`$null" | Out-Null
       }
     } catch { }
-  }).AddArgument($subCmd).AddArgument([bool]$UseWsl)
+  }).AddArgument($subCmd).AddArgument([bool]$UseWsl).AddArgument($Action -eq "refresh").AddArgument($prov).AddArgument($fallbackNode).AddArgument($fallbackCliPaths)
   $handle = $ps.BeginInvoke()
   $pollTimer = New-Object System.Windows.Forms.Timer
   $pollTimer.Interval = 250
@@ -2168,7 +2199,32 @@ function Stop-FullscreenEventHooks {
 
 . (Join-Path $PSScriptRoot "controls.ps1")
 
+$script:powerModeChangedHandler = $null
+try {
+  $script:powerModeChangedHandler = [Microsoft.Win32.PowerModeChangedEventHandler]{
+    param($sender, $eventArgs)
+    if ($eventArgs -and $eventArgs.Mode -eq [Microsoft.Win32.PowerModes]::Resume) {
+      if ($form -and -not $form.IsDisposed) {
+        try {
+          if ($form.InvokeRequired) {
+            $form.BeginInvoke([Action]{ Handle-HudSystemResume }) | Out-Null
+          } else {
+            Handle-HudSystemResume
+          }
+        } catch { }
+      }
+    }
+  }
+  [Microsoft.Win32.SystemEvents]::add_PowerModeChanged($script:powerModeChangedHandler)
+} catch {
+  $script:powerModeChangedHandler = $null
+}
+
 $form.add_FormClosed({
+  if ($script:powerModeChangedHandler) {
+    try { [Microsoft.Win32.SystemEvents]::remove_PowerModeChanged($script:powerModeChangedHandler) } catch { }
+    $script:powerModeChangedHandler = $null
+  }
   Remove-HudDockHostMarker
   try { Restore-DockTargetSpace } catch { }
   if ($canMove) {

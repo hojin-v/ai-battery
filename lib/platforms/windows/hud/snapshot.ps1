@@ -1,9 +1,268 @@
+function Format-WinProcessArg([string]$Value) {
+  if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+  if ($Value -notmatch '[\s"]') { return $Value }
+  $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+  $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+  return '"' + $escaped + '"'
+}
+
+function Invoke-ProcessTextWithTimeout([string]$FilePath, [string]$Arguments, [int]$TimeoutMs = 15000) {
+  $proc = $null
+  try {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $FilePath
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if (-not $proc) {
+      return @{ Ok = $false; ExitCode = -1; Stdout = ""; Stderr = ""; TimedOut = $false }
+    }
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $exited = $proc.WaitForExit($TimeoutMs)
+    if (-not $exited) {
+      try { $proc.Kill() } catch { }
+      return @{ Ok = $false; ExitCode = -1; Stdout = ""; Stderr = ""; TimedOut = $true }
+    }
+    $stdout = if ($stdoutTask.Wait(2000)) { $stdoutTask.Result } else { "" }
+    $stderr = if ($stderrTask.Wait(2000)) { $stderrTask.Result } else { "" }
+    return @{ Ok = ($proc.ExitCode -eq 0); ExitCode = $proc.ExitCode; Stdout = $stdout; Stderr = $stderr; TimedOut = $false }
+  } catch {
+    return @{ Ok = $false; ExitCode = -1; Stdout = ""; Stderr = [string]$_.Exception.Message; TimedOut = $false }
+  } finally {
+    if ($proc) { try { $proc.Dispose() } catch { } }
+  }
+}
+
+function Test-ValidHudSnapshotJson([string]$Text) {
+  if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+  try {
+    $parsed = $Text | ConvertFrom-Json
+    if ($null -ne $parsed -and $null -ne $parsed.results) { return $parsed }
+  } catch { }
+  return $null
+}
+
+function Get-BatteryProviderArgFromCommand([string]$Command) {
+  if ([string]::IsNullOrWhiteSpace($Command)) { return @() }
+  $match = [regex]::Match($Command, "(?:^|\s)(?:--provider|-p)(?:=|\s+)(?:'([^']+)'|`"([^`"]+)`"|([^\s'`"]+))(?=\s|$)")
+  if (-not $match.Success) { return @() }
+  $rawVal = if ($match.Groups[1].Success) { $match.Groups[1].Value } elseif ($match.Groups[2].Success) { $match.Groups[2].Value } else { $match.Groups[3].Value }
+  $val = $rawVal.Trim().ToLowerInvariant()
+  if (@("codex", "claude", "antigravity", "gemini", "agy", "all") -contains $val) {
+    if ($val -eq "all") { return @() }
+    return @("--provider", $val)
+  }
+  return @()
+}
+
+function Get-WindowsFallbackNodePath {
+  try {
+    $cmd = Get-Command "node.exe" -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
+      return [string]$cmd.Source
+    }
+  } catch { }
+  if ($env:LOCALAPPDATA) {
+    try {
+      $runtimesDir = Join-Path $env:LOCALAPPDATA "ai-battery\runtimes"
+      if (Test-Path -LiteralPath $runtimesDir) {
+        $runtimeNode = Get-ChildItem -LiteralPath $runtimesDir -Directory -ErrorAction SilentlyContinue |
+          Sort-Object Name -Descending |
+          ForEach-Object { Join-Path $_.FullName "node.exe" } |
+          Where-Object { Test-Path -LiteralPath $_ } |
+          Select-Object -First 1
+        if ($runtimeNode) { return [string]$runtimeNode }
+      }
+    } catch { }
+  }
+  foreach ($candidate in @(
+    $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "nodejs\node.exe" } else { $null }),
+    $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Programs\nodejs\node.exe" } else { $null })
+  )) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+      return [string]$candidate
+    }
+  }
+  return $null
+}
+
+function Get-WslDefaultDistroName {
+  if (-not [string]::IsNullOrWhiteSpace($script:cachedWslDistroName)) {
+    return $script:cachedWslDistroName
+  }
+  try {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = "wsl.exe"
+    $psi.Arguments = "-l -q"
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::Unicode
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    try {
+      $outTask = $proc.StandardOutput.ReadToEndAsync()
+      $errTask = $proc.StandardError.ReadToEndAsync()
+      if ($proc.WaitForExit(3000) -and $proc.ExitCode -eq 0 -and $outTask.Wait(1000)) {
+        $raw = $outTask.Result -replace "`0", ""
+        foreach ($line in ($raw -split "`r?`n")) {
+          $name = $line.Trim().Trim([char]0xFEFF)
+          if ($name) {
+            $script:cachedWslDistroName = $name
+            return $name
+          }
+        }
+      } else {
+        try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+      }
+    } finally {
+      $proc.Dispose()
+    }
+  } catch { }
+  return $null
+}
+
+function Get-WindowsFallbackCliCandidates([string]$Command, [string]$ExplicitCliPath = "") {
+  $candidates = New-Object System.Collections.Generic.List[string]
+  $seen = @{}
+  $addCandidate = {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $key = $Path.ToLowerInvariant()
+    if ($seen.ContainsKey($key)) { return }
+    try {
+      if (Test-Path -LiteralPath $Path) {
+        $seen[$key] = $true
+        $candidates.Add($Path)
+      }
+    } catch { }
+  }
+
+  $isAiBatteryCmd = (-not [string]::IsNullOrWhiteSpace($ExplicitCliPath)) -or ($Command -match 'ai-battery')
+  if ($isAiBatteryCmd) {
+    # Prefer local NTFS installs first (much faster than loading ESM over \\wsl.localhost 9P).
+    if ($env:APPDATA) {
+      & $addCandidate (Join-Path $env:APPDATA "npm\node_modules\ai-battery\bin\ai-battery.js")
+    }
+    if ($env:LOCALAPPDATA) {
+      & $addCandidate (Join-Path $env:LOCALAPPDATA "ai-battery\bin\ai-battery.js")
+    }
+  }
+
+  if (-not [string]::IsNullOrWhiteSpace($ExplicitCliPath)) {
+    & $addCandidate $ExplicitCliPath
+  }
+
+  if ($candidates.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($Command)) {
+    $match = [regex]::Match($Command, "(?:'(/[^']+/ai-battery\.js)'|`"(/[^`"]+/ai-battery\.js)`"|(?:\s|^)(/[^\s'`"]+/ai-battery\.js))")
+    if ($match.Success) {
+      $linuxPath = if ($match.Groups[1].Success) { $match.Groups[1].Value } elseif ($match.Groups[2].Success) { $match.Groups[2].Value } else { $match.Groups[3].Value }
+      $distro = Get-WslDefaultDistroName
+      if ($distro -and $linuxPath.StartsWith("/")) {
+        $uncPath = "\\wsl.localhost\$distro" + ($linuxPath -replace '/', '\')
+        & $addCandidate $uncPath
+      }
+    }
+  }
+
+  return @($candidates)
+}
+
+function Resolve-WindowsFallbackSpec([string]$Command, [string]$ExplicitCliPath = "") {
+  if ($script:windowsFallbackSpecResolved -and $script:windowsFallbackSpec) {
+    return $script:windowsFallbackSpec
+  }
+  $nodePath = Get-WindowsFallbackNodePath
+  $cliPaths = if ($nodePath) { Get-WindowsFallbackCliCandidates $Command $ExplicitCliPath } else { @() }
+  $providerArgs = Get-BatteryProviderArgFromCommand $Command
+  $spec = @{
+    NodePath = $nodePath
+    CliPaths = @($cliPaths)
+    ProviderArgs = @($providerArgs)
+  }
+  if ($nodePath -and $cliPaths.Count -gt 0) {
+    $script:windowsFallbackSpec = $spec
+    $script:windowsFallbackSpecResolved = $true
+  }
+  return $spec
+}
+
+function Reset-WslFallbackBackoff {
+  $script:wslRetryAfterUtc = [datetime]::MinValue
+  $script:wslFailureCount = 0
+}
+
+function Invoke-WslOrFallbackRaw([string]$Command, [bool]$TryWsl = $true, [string]$FallbackNode = "", [string[]]$FallbackCliPaths = @(), [string[]]$ProviderArgs = @(), [int]$TimeoutMs = 15000) {
+  $wslFailed = $false
+  if ($TryWsl) {
+    $wslArgs = "bash -lc " + (Format-WinProcessArg "$Command 2>/dev/null")
+    $wslRes = Invoke-ProcessTextWithTimeout "wsl.exe" $wslArgs $TimeoutMs
+    $wslText = ([string]$wslRes.Stdout).Trim()
+    if ($wslRes.Ok -and (Test-ValidHudSnapshotJson $wslText)) {
+      return @{ Source = "wsl"; WslFailed = $false; Text = $wslText }
+    }
+    $wslFailed = $true
+  }
+
+  if (-not [string]::IsNullOrWhiteSpace($FallbackNode) -and $FallbackCliPaths -and $FallbackCliPaths.Count -gt 0) {
+    foreach ($cliPath in $FallbackCliPaths) {
+      if ([string]::IsNullOrWhiteSpace($cliPath)) { continue }
+      $argTokens = @((Format-WinProcessArg $cliPath), "--json")
+      foreach ($pArg in @($ProviderArgs)) {
+        if (-not [string]::IsNullOrWhiteSpace($pArg)) {
+          $argTokens += (Format-WinProcessArg $pArg)
+        }
+      }
+      $winRes = Invoke-ProcessTextWithTimeout $FallbackNode ($argTokens -join " ") $TimeoutMs
+      $winText = ([string]$winRes.Stdout).Trim()
+      if ($winRes.Ok -and (Test-ValidHudSnapshotJson $winText)) {
+        return @{ Source = "windows-fallback"; WslFailed = $wslFailed; Text = $winText }
+      }
+    }
+  }
+
+  return @{ Source = "none"; WslFailed = $wslFailed; Text = "" }
+}
+
+function Update-WslFallbackState([string]$Source, [bool]$WslFailed) {
+  if ($Source -eq "wsl") {
+    $script:wslFailureCount = 0
+    $script:usingWindowsFallback = $false
+    $script:wslRetryAfterUtc = [datetime]::MinValue
+    return
+  }
+  if ($WslFailed) {
+    $script:wslFailureCount = ([int]$script:wslFailureCount) + 1
+    if ($Source -eq "windows-fallback" -or $script:wslFailureCount -ge 2) {
+      $script:usingWindowsFallback = $true
+      $script:wslRetryAfterUtc = [datetime]::UtcNow.AddSeconds(30)
+    }
+  }
+}
+
+function Test-ShouldAttemptWslFetch {
+  if (-not $script:usingWindowsFallback) { return $true }
+  if ($null -eq $script:wslRetryAfterUtc -or $script:wslRetryAfterUtc -eq [datetime]::MinValue) { return $true }
+  return ([datetime]::UtcNow -ge $script:wslRetryAfterUtc)
+}
+
 function Invoke-AiBatteryJson {
   if ($UseWsl) {
-    $output = & wsl.exe bash -lc "$BatteryCommand 2>/dev/null"
-  } else {
-    $output = Invoke-LocalBatteryCommandOutput $BatteryCommand
+    $fallback = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
+    $tryWsl = Test-ShouldAttemptWslFetch
+    $res = Invoke-WslOrFallbackRaw $BatteryCommand $tryWsl ([string]$fallback.NodePath) @($fallback.CliPaths) @($fallback.ProviderArgs) 15000
+    Update-WslFallbackState ([string]$res.Source) ([bool]$res.WslFailed)
+    $text = ([string]$res.Text).Trim()
+    if (-not $text) { throw "ai-battery produced no output" }
+    return $text | ConvertFrom-Json
   }
+  $output = Invoke-LocalBatteryCommandOutput $BatteryCommand
   $text = ($output -join "`n").Trim()
   if (-not $text) { throw "ai-battery produced no output" }
   return $text | ConvertFrom-Json
@@ -312,8 +571,29 @@ function Get-Texts {
 $script:latestSnapshot = $null
 $script:fetchPowerShell = $null
 $script:fetchHandle = $null
+$script:stoppingFetches = New-Object System.Collections.Generic.List[object]
 $script:lastFetchStartUtc = [datetime]::MinValue
 $script:forceNextSnapshotFetch = $false
+$script:wslFailureCount = 0
+$script:wslRetryAfterUtc = [datetime]::MinValue
+$script:usingWindowsFallback = $false
+$script:cachedWslDistroName = $null
+$script:windowsFallbackSpec = $null
+$script:windowsFallbackSpecResolved = $false
+
+function Clear-StoppedSnapshotFetches {
+  if (-not $script:stoppingFetches -or $script:stoppingFetches.Count -eq 0) { return }
+  for ($i = $script:stoppingFetches.Count - 1; $i -ge 0; $i -= 1) {
+    $entry = $script:stoppingFetches[$i]
+    $done = $true
+    try { $done = (-not $entry.StopHandle) -or $entry.StopHandle.IsCompleted } catch { $done = $true }
+    if ($done) {
+      try { if ($entry.StopHandle) { $entry.Ps.EndStop($entry.StopHandle) } } catch { }
+      try { $entry.Ps.Dispose() } catch { }
+      $script:stoppingFetches.RemoveAt($i)
+    }
+  }
+}
 
 function Request-HudSnapshotRefresh {
   if ($script:fetchPowerShell) {
@@ -325,13 +605,99 @@ function Request-HudSnapshotRefresh {
 }
 
 function Start-SnapshotFetch {
+  Clear-StoppedSnapshotFetches
   if ($script:fetchPowerShell) { return }
+  $useWslShell = [bool]$UseWsl
+  $tryWsl = $true
+  $fallbackNode = ""
+  $fallbackCliPaths = @()
+  $providerArgs = @()
+  if ($useWslShell) {
+    $tryWsl = Test-ShouldAttemptWslFetch
+    $fallback = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
+    if ($fallback) {
+      $fallbackNode = [string]$fallback.NodePath
+      $fallbackCliPaths = @($fallback.CliPaths)
+      $providerArgs = @($fallback.ProviderArgs)
+    }
+  }
   $ps = [powershell]::Create()
   $null = $ps.AddScript({
-    param($Command, $UseWslShell)
+    param($Command, $UseWslShell, $TryWsl, $FallbackNode, $FallbackCliPaths, $ProviderArgs)
+    function Format-BgWinArg([string]$Value) {
+      if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+      if ($Value -notmatch '[\s"]') { return $Value }
+      $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+      $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+      return '"' + $escaped + '"'
+    }
+    function Invoke-BgProcess([string]$FilePath, [string]$Arguments, [int]$TimeoutMs = 15000) {
+      $proc = $null
+      try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $FilePath
+        $psi.Arguments = $Arguments
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if (-not $proc) { return @{ Ok = $false; Stdout = "" } }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutMs)) {
+          try { $proc.Kill() } catch { }
+          return @{ Ok = $false; Stdout = "" }
+        }
+        $stdout = if ($stdoutTask.Wait(2000)) { $stdoutTask.Result } else { "" }
+        $null = $stderrTask.Wait(500)
+        return @{ Ok = ($proc.ExitCode -eq 0); Stdout = $stdout }
+      } catch {
+        return @{ Ok = $false; Stdout = "" }
+      } finally {
+        if ($proc) { try { $proc.Dispose() } catch { } }
+      }
+    }
+    function Test-BgSnapshot([string]$Text) {
+      if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+      try {
+        $parsed = $Text | ConvertFrom-Json
+        return ($null -ne $parsed -and $null -ne $parsed.results)
+      } catch {
+        return $false
+      }
+    }
     try {
       if ($UseWslShell) {
-        $output = & wsl.exe bash -lc "$Command 2>/dev/null"
+        $wslFailed = $false
+        if ($TryWsl) {
+          $wslArgs = "bash -lc " + (Format-BgWinArg "$Command 2>/dev/null")
+          $wslRes = Invoke-BgProcess "wsl.exe" $wslArgs 15000
+          $wslText = ([string]$wslRes.Stdout).Trim()
+          if ($wslRes.Ok -and (Test-BgSnapshot $wslText)) {
+            return @{ Source = "wsl"; WslFailed = $false; Text = $wslText }
+          }
+          $wslFailed = $true
+        }
+        if (-not [string]::IsNullOrWhiteSpace($FallbackNode) -and $FallbackCliPaths) {
+          foreach ($cliPath in @($FallbackCliPaths)) {
+            if ([string]::IsNullOrWhiteSpace($cliPath)) { continue }
+            $argTokens = @((Format-BgWinArg $cliPath), "--json")
+            foreach ($pArg in @($ProviderArgs)) {
+              if (-not [string]::IsNullOrWhiteSpace($pArg)) {
+                $argTokens += (Format-BgWinArg $pArg)
+              }
+            }
+            $winRes = Invoke-BgProcess $FallbackNode ($argTokens -join " ") 15000
+            $winText = ([string]$winRes.Stdout).Trim()
+            if ($winRes.Ok -and (Test-BgSnapshot $winText)) {
+              return @{ Source = "windows-fallback"; WslFailed = $wslFailed; Text = $winText }
+            }
+          }
+        }
+        return @{ Source = "none"; WslFailed = $wslFailed; Text = "" }
       } else {
         try {
           $output = Invoke-Expression "$Command 2>`$null"
@@ -340,40 +706,60 @@ function Start-SnapshotFetch {
           if ($trimmed.StartsWith("&")) { throw }
           $output = Invoke-Expression "& $Command 2>`$null"
         }
+        return @{ Source = "local"; WslFailed = $false; Text = (($output -join "`n").Trim()) }
       }
-      ($output -join "`n").Trim()
     } catch {
-      ""
+      return @{ Source = "none"; WslFailed = [bool]$UseWslShell; Text = "" }
     }
-  }).AddArgument($BatteryCommand).AddArgument([bool]$UseWsl)
+  }).AddArgument($BatteryCommand).AddArgument($useWslShell).AddArgument([bool]$tryWsl).AddArgument($fallbackNode).AddArgument($fallbackCliPaths).AddArgument($providerArgs)
   $script:fetchHandle = $ps.BeginInvoke()
   $script:fetchPowerShell = $ps
   $script:lastFetchStartUtc = [datetime]::UtcNow
 }
 
 function Stop-SnapshotFetch {
+  Clear-StoppedSnapshotFetches
   if (-not $script:fetchPowerShell) { return }
-  try { $script:fetchPowerShell.Stop() } catch { }
-  try { $script:fetchPowerShell.Dispose() } catch { }
+  $ps = $script:fetchPowerShell
   $script:fetchPowerShell = $null
   $script:fetchHandle = $null
+  try {
+    # BeginStop avoids blocking the WinForms UI thread if a child process hung across sleep.
+    $stopHandle = $ps.BeginStop($null, $null)
+    if ($script:stoppingFetches) {
+      $script:stoppingFetches.Add(@{ Ps = $ps; StopHandle = $stopHandle })
+    }
+  } catch {
+    try { $ps.Dispose() } catch { }
+  }
 }
 
 function Complete-SnapshotFetch {
+  Clear-StoppedSnapshotFetches
   if (-not $script:fetchPowerShell -or -not $script:fetchHandle.IsCompleted) { return $null }
-  $text = ""
+  $raw = $null
   try {
-    $text = (($script:fetchPowerShell.EndInvoke($script:fetchHandle)) -join "`n").Trim()
+    $raw = $script:fetchPowerShell.EndInvoke($script:fetchHandle)
   } catch {
-    $text = ""
+    $raw = $null
   }
   try { $script:fetchPowerShell.Dispose() } catch { }
   $script:fetchPowerShell = $null
   $script:fetchHandle = $null
-  if (-not $text) { return $null }
-  try {
-    return $text | ConvertFrom-Json
-  } catch {
-    return $null
+  if ($null -eq $raw) { return $null }
+  $text = ""
+  $lastItem = $null
+  foreach ($item in $raw) {
+    if ($null -ne $item) { $lastItem = $item }
   }
+  if ($lastItem -is [hashtable] -and $lastItem.ContainsKey("Text")) {
+    if ($UseWsl) {
+      Update-WslFallbackState ([string]$lastItem.Source) ([bool]$lastItem.WslFailed)
+    }
+    $text = ([string]$lastItem.Text).Trim()
+  } else {
+    $text = (($raw) -join "`n").Trim()
+  }
+  if (-not $text) { return $null }
+  return Test-ValidHudSnapshotJson $text
 }
