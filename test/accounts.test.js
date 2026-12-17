@@ -1096,3 +1096,30 @@ printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{
     assert.equal(fs.readFileSync(observedFile, "utf8").trim(), preferredId);
   }
 });
+
+test("getHudAccountsSummary skips OS keyring probe when no multi-account vault entries exist", (t) => {
+  const f = makeFixture(t);
+  let keyringReads = 0;
+  const countingKeyring = {
+    available: () => true,
+    read: () => {
+      keyringReads += 1;
+      return { ok: false, notFound: true, value: null, error: null };
+    },
+    write: () => ({ ok: true }),
+    del: () => ({ ok: true })
+  };
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    platform: "win32",
+    env: f.env,
+    keyringAdapter: countingKeyring
+  });
+  const summary = service.getHudAccountsSummary({ provider: "antigravity" });
+  assert.equal(summary.supported, true);
+  assert.equal(summary.count, 0);
+  assert.deepEqual(summary.items, []);
+  assert.equal(keyringReads, 0, "HUD poll must not spawn OS keyring subprocess when 0 accounts are stored");
+});

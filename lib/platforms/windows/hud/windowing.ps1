@@ -204,63 +204,13 @@ $script:hudSkipWindowClasses = @(
 
 function Test-FullscreenOnHudMonitor {
   if (-not $form -or $form.IsDisposed) { return $false }
-  $hudMonitor = [AiBatteryNative]::MonitorFromWindow($form.Handle, [AiBatteryNative]::MONITOR_DEFAULTTONEAREST)
-  if ($hudMonitor -eq [IntPtr]::Zero) { return $false }
-  $monitorBounds = Get-MonitorBoundsInfo $hudMonitor
-  if (-not $monitorBounds) { return $false }
-  $monitorRect = $monitorBounds.Monitor
-  $workRect = $monitorBounds.Work
-
-  $foreground = [AiBatteryNative]::GetForegroundWindow()
-  $quns = Get-UserNotificationState
-  if (($quns -eq [AiBatteryNative]::QUNS_BUSY -or
-       $quns -eq [AiBatteryNative]::QUNS_RUNNING_D3D_FULL_SCREEN -or
-       $quns -eq [AiBatteryNative]::QUNS_PRESENTATION_MODE) -and
-      $foreground -ne [IntPtr]::Zero -and
-      (-not (Test-HudWindowHandle $foreground)) -and
-      ([AiBatteryNative]::MonitorFromWindow($foreground, [AiBatteryNative]::MONITOR_DEFAULTTONEAREST) -eq $hudMonitor) -and
-      ($script:hudSkipWindowClasses -notcontains (Get-WindowClassName $foreground))) {
-    return $true
+  $hitHandle = if ($hitForm -and -not $hitForm.IsDisposed) { $hitForm.Handle } else { [IntPtr]::Zero }
+  $popupHandle = if ($script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed) { $script:detailPopupForm.Handle } else { [IntPtr]::Zero }
+  try {
+    return [AiBatteryNative]::IsFullscreenOnHudMonitor($form.Handle, $hitHandle, $popupHandle)
+  } catch {
+    return $false
   }
-
-  # Walk the Z-order from the top down. Transient overlays, click-through
-  # surfaces, and background always-on-top utilities are ignored so we still
-  # detect fullscreen videos, games, and F11 windows beneath them. A
-  # substantial normal interactive window stops the search.
-  $handle = [AiBatteryNative]::GetTopWindow([IntPtr]::Zero)
-  for ($scanned = 0; $scanned -lt 4096 -and $handle -ne [IntPtr]::Zero; $scanned += 1) {
-    $next = [AiBatteryNative]::GetWindow($handle, [AiBatteryNative]::GW_HWNDNEXT)
-    # Filter cheapest-first: most windows are hidden or live on another monitor.
-    if ((-not (Test-HudWindowHandle $handle)) -and
-        [AiBatteryNative]::IsWindowVisible($handle) -and
-        (-not [AiBatteryNative]::IsIconic($handle)) -and
-        ([AiBatteryNative]::MonitorFromWindow($handle, [AiBatteryNative]::MONITOR_DEFAULTTONEAREST) -eq $hudMonitor) -and
-        (-not (Test-WindowCloaked $handle)) -and
-        ($script:hudSkipWindowClasses -notcontains (Get-WindowClassName $handle))) {
-      $exStyle = [AiBatteryNative]::GetWindowLong($handle, [AiBatteryNative]::GWL_EXSTYLE)
-      if (($exStyle -band [AiBatteryNative]::WS_EX_TRANSPARENT) -eq 0) {
-        $windowRect = Get-WindowVisibleRectObject $handle
-        if ($windowRect -and $windowRect.Width -gt 0 -and $windowRect.Height -gt 0) {
-          if (Test-RectCoversMonitor $windowRect $monitorRect) {
-            $style = [AiBatteryNative]::GetWindowLong($handle, [AiBatteryNative]::GWL_STYLE)
-            $isZoomed = [AiBatteryNative]::IsZoomed($handle)
-            if (-not (Test-WindowIsStandardMaximizedOverAutoHideTaskbar $isZoomed $style $monitorRect $workRect)) {
-              return $true
-            }
-            if (Test-WindowBlocksLowerFullscreen $exStyle ($handle -eq $foreground)) {
-              return $false
-            }
-          } elseif ((Test-RectIsSubstantialOnMonitor $windowRect $monitorRect) -and
-                    (Test-WindowBlocksLowerFullscreen $exStyle ($handle -eq $foreground))) {
-            return $false
-          }
-        }
-      }
-    }
-    $handle = $next
-  }
-
-  return $false
 }
 
 function Set-TaskbarPosition {
@@ -363,7 +313,7 @@ function Set-Position {
   Set-HudAnchorFromPositionKeyword
 }
 
-function Ensure-HudTopMost {
+function Ensure-HudTopMost([switch]$Force) {
   if (-not $form -or $form.IsDisposed) { return }
   if ($script:hudHiddenForFullscreen -or $script:hudHiddenForDock) { return }
   if ($null -ne $script:dockTargetHandle -and $script:dockTargetHandle -ne [IntPtr]::Zero) {
@@ -371,28 +321,22 @@ function Ensure-HudTopMost {
     # topmost band; Sync-HudDockZOrder maintains that on every placement tick.
     return
   }
-  if ($hitForm -and -not $hitForm.IsDisposed -and $hitForm.Visible) {
-    $hitForm.TopMost = $true
-    [AiBatteryNative]::SetWindowPos(
-      $hitForm.Handle,
-      [AiBatteryNative]::HWND_TOPMOST,
-      0,
-      0,
-      0,
-      0,
-      [AiBatteryNative]::SWP_NOMOVE -bor [AiBatteryNative]::SWP_NOSIZE -bor [AiBatteryNative]::SWP_NOACTIVATE -bor [AiBatteryNative]::SWP_SHOWWINDOW
-    ) | Out-Null
+  $swpFlags = [AiBatteryNative]::SWP_NOMOVE -bor [AiBatteryNative]::SWP_NOSIZE -bor [AiBatteryNative]::SWP_NOACTIVATE -bor [AiBatteryNative]::SWP_SHOWWINDOW
+  if (-not $Force) {
+    $formTopMost = (([AiBatteryNative]::GetWindowLong($form.Handle, [AiBatteryNative]::GWL_EXSTYLE)) -band [AiBatteryNative]::WS_EX_TOPMOST) -ne 0
+    $hitNeedsTop = ($hitForm -and -not $hitForm.IsDisposed -and $hitForm.Visible -and (([AiBatteryNative]::GetWindowLong($hitForm.Handle, [AiBatteryNative]::GWL_EXSTYLE)) -band [AiBatteryNative]::WS_EX_TOPMOST) -eq 0)
+    $above = [AiBatteryNative]::GetWindow($form.Handle, [AiBatteryNative]::GW_HWNDPREV)
+    $coveredByOther = ($above -ne [IntPtr]::Zero) -and (-not (Test-HudWindowHandle $above)) -and [AiBatteryNative]::IsWindowVisible($above)
+    if ($formTopMost -and (-not $hitNeedsTop) -and (-not $coveredByOther)) {
+      return
+    }
   }
-  $form.TopMost = $true
-  [AiBatteryNative]::SetWindowPos(
-    $form.Handle,
-    [AiBatteryNative]::HWND_TOPMOST,
-    0,
-    0,
-    0,
-    0,
-    [AiBatteryNative]::SWP_NOMOVE -bor [AiBatteryNative]::SWP_NOSIZE -bor [AiBatteryNative]::SWP_NOACTIVATE -bor [AiBatteryNative]::SWP_SHOWWINDOW
-  ) | Out-Null
+  if ($hitForm -and -not $hitForm.IsDisposed -and $hitForm.Visible) {
+    if (-not $hitForm.TopMost) { $hitForm.TopMost = $true }
+    [AiBatteryNative]::SetWindowPos($hitForm.Handle, [AiBatteryNative]::HWND_TOPMOST, 0, 0, 0, 0, $swpFlags) | Out-Null
+  }
+  if (-not $form.TopMost) { $form.TopMost = $true }
+  [AiBatteryNative]::SetWindowPos($form.Handle, [AiBatteryNative]::HWND_TOPMOST, 0, 0, 0, 0, $swpFlags) | Out-Null
 }
 
 $script:hudHiddenForDock = $false

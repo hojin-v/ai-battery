@@ -6,7 +6,7 @@ function Format-WinProcessArg([string]$Value) {
   return '"' + $escaped + '"'
 }
 
-function Invoke-ProcessTextWithTimeout([string]$FilePath, [string]$Arguments, [int]$TimeoutMs = 15000) {
+function Invoke-ProcessTextWithTimeout([string]$FilePath, [string]$Arguments, [int]$TimeoutMs = 15000, [hashtable]$ExtraEnv = $null) {
   $proc = $null
   try {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -18,6 +18,11 @@ function Invoke-ProcessTextWithTimeout([string]$FilePath, [string]$Arguments, [i
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    if ($ExtraEnv) {
+      foreach ($k in $ExtraEnv.Keys) {
+        $psi.EnvironmentVariables[[string]$k] = [string]$ExtraEnv[$k]
+      }
+    }
     $proc = [System.Diagnostics.Process]::Start($psi)
     if (-not $proc) {
       return @{ Ok = $false; ExitCode = -1; Stdout = ""; Stderr = ""; TimedOut = $false }
@@ -37,6 +42,124 @@ function Invoke-ProcessTextWithTimeout([string]$FilePath, [string]$Arguments, [i
   } finally {
     if ($proc) { try { $proc.Dispose() } catch { } }
   }
+}
+
+function Resolve-LocalDirectProcessSpec([string]$Command) {
+  if ([string]::IsNullOrWhiteSpace($Command)) { return $null }
+  $trimmed = $Command.Trim()
+  if ($trimmed.StartsWith("&")) {
+    $trimmed = $trimmed.Substring(1).TrimStart()
+  }
+  # Reject shell pipelines, redirections, chaining, or subexpressions.
+  if ($trimmed -match '[|;<>`$()]') { return $null }
+  $tokens = New-Object System.Collections.Generic.List[string]
+  $i = 0
+  $len = $trimmed.Length
+  while ($i -lt $len) {
+    while ($i -lt $len -and [char]::IsWhiteSpace($trimmed[$i])) { $i += 1 }
+    if ($i -ge $len) { break }
+    $ch = $trimmed[$i]
+    if ($ch -eq "'") {
+      $i += 1
+      $sb = [System.Text.StringBuilder]::new()
+      $closed = $false
+      while ($i -lt $len) {
+        if ($trimmed[$i] -eq "'") {
+          if (($i + 1) -lt $len -and $trimmed[$i + 1] -eq "'") {
+            $null = $sb.Append("'")
+            $i += 2
+            continue
+          }
+          $i += 1
+          $closed = $true
+          break
+        }
+        $null = $sb.Append($trimmed[$i])
+        $i += 1
+      }
+      if (-not $closed) { return $null }
+      $tokens.Add($sb.ToString())
+    } elseif ($ch -eq '"') {
+      $i += 1
+      $sb = [System.Text.StringBuilder]::new()
+      $closed = $false
+      while ($i -lt $len) {
+        if ($trimmed[$i] -eq '"') {
+          $i += 1
+          $closed = $true
+          break
+        }
+        $null = $sb.Append($trimmed[$i])
+        $i += 1
+      }
+      if (-not $closed) { return $null }
+      $tokens.Add($sb.ToString())
+    } else {
+      $start = $i
+      while ($i -lt $len -and -not [char]::IsWhiteSpace($trimmed[$i])) { $i += 1 }
+      $tokens.Add($trimmed.Substring($start, $i - $start))
+    }
+  }
+  if ($tokens.Count -lt 1) { return $null }
+  $exe = $tokens[0]
+  if (-not (Test-Path -LiteralPath $exe)) {
+    try {
+      $cmdInfo = Get-Command $exe -ErrorAction SilentlyContinue
+      if ($cmdInfo -and $cmdInfo.CommandType -eq "Application" -and $cmdInfo.Source) {
+        $exe = [string]$cmdInfo.Source
+      } else {
+        return $null
+      }
+    } catch {
+      return $null
+    }
+  }
+  $argTokens = @()
+  for ($j = 1; $j -lt $tokens.Count; $j += 1) {
+    $argTokens += (Format-WinProcessArg $tokens[$j])
+  }
+  return @{
+    FilePath = $exe
+    Arguments = ($argTokens -join " ")
+  }
+}
+
+function Format-WslDirectExecArgs([string]$Command) {
+  # Avoid login-shell overhead (`bash -lc`) and prevent reverse WSL->Windows
+  # PowerShell process-scan bounces when the Windows HUD invokes WSL directly.
+  return "--exec sh -c " + (Format-WinProcessArg "export AI_BATTERY_SKIP_WINDOWS_PROCESS_SCAN=1; $Command 2>/dev/null")
+}
+
+function Get-LocalWindowsNtfsCliPaths($FallbackSpec) {
+  if (-not $FallbackSpec -or [string]::IsNullOrWhiteSpace([string]$FallbackSpec.NodePath) -or -not $FallbackSpec.CliPaths) {
+    return @()
+  }
+  $local = @()
+  foreach ($cliPath in @($FallbackSpec.CliPaths)) {
+    $p = [string]$cliPath
+    if (-not [string]::IsNullOrWhiteSpace($p) -and (-not $p.StartsWith("\\"))) {
+      $local += $p
+    }
+  }
+  return @($local)
+}
+
+function Test-HudPreferLocalWindowsNative {
+  if (-not $UseWsl) { return $false }
+  if ($env:AI_BATTERY_HUD_FORCE_WSL -eq "1") { return $false }
+  $fallback = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
+  $localPaths = @(Get-LocalWindowsNtfsCliPaths $fallback)
+  return ($localPaths.Count -gt 0)
+}
+
+function Get-EffectiveHudPollIntervalSeconds {
+  $base = [math]::Max(1, [int]$Interval)
+  # When genuinely polling over wsl.exe (no local Windows NTFS CLI available),
+  # floor the poll cadence to reduce vsock/SessionLeader churn.
+  if ($UseWsl -and (-not (Test-HudPreferLocalWindowsNative)) -and (-not $script:usingWindowsFallback)) {
+    return [math]::Max(4, $base)
+  }
+  return $base
 }
 
 function Test-ValidHudSnapshotJson([string]$Text) {
@@ -200,8 +323,9 @@ function Reset-WslFallbackBackoff {
 
 function Invoke-WslOrFallbackRaw([string]$Command, [bool]$TryWsl = $true, [string]$FallbackNode = "", [string[]]$FallbackCliPaths = @(), [string[]]$ProviderArgs = @(), [int]$TimeoutMs = 15000) {
   $wslFailed = $false
+  $winEnv = @{ AI_BATTERY_HUD_LIVE_FALLBACK = "1" }
   if ($TryWsl) {
-    $wslArgs = "bash -lc " + (Format-WinProcessArg "$Command 2>/dev/null")
+    $wslArgs = Format-WslDirectExecArgs $Command
     $wslRes = Invoke-ProcessTextWithTimeout "wsl.exe" $wslArgs $TimeoutMs
     $wslText = ([string]$wslRes.Stdout).Trim()
     if ($wslRes.Ok -and (Test-ValidHudSnapshotJson $wslText)) {
@@ -219,7 +343,7 @@ function Invoke-WslOrFallbackRaw([string]$Command, [bool]$TryWsl = $true, [strin
           $argTokens += (Format-WinProcessArg $pArg)
         }
       }
-      $winRes = Invoke-ProcessTextWithTimeout $FallbackNode ($argTokens -join " ") $TimeoutMs
+      $winRes = Invoke-ProcessTextWithTimeout $FallbackNode ($argTokens -join " ") $TimeoutMs $winEnv
       $winText = ([string]$winRes.Stdout).Trim()
       if ($winRes.Ok -and (Test-ValidHudSnapshotJson $winText)) {
         return @{ Source = "windows-fallback"; WslFailed = $wslFailed; Text = $winText }
@@ -241,7 +365,10 @@ function Update-WslFallbackState([string]$Source, [bool]$WslFailed) {
     $script:wslFailureCount = ([int]$script:wslFailureCount) + 1
     if ($Source -eq "windows-fallback" -or $script:wslFailureCount -ge 2) {
       $script:usingWindowsFallback = $true
-      $script:wslRetryAfterUtc = [datetime]::UtcNow.AddSeconds(30)
+      # Exponential backoff (30s -> 60s -> 120s -> 240s -> 300s) avoids hammering a degraded WSL vsock.
+      $exp = [math]::Min(4, [math]::Max(0, $script:wslFailureCount - 1))
+      $cooldownSec = [math]::Min(300, 30 * [int][math]::Pow(2, $exp))
+      $script:wslRetryAfterUtc = [datetime]::UtcNow.AddSeconds($cooldownSec)
     }
   }
 }
@@ -255,12 +382,24 @@ function Test-ShouldAttemptWslFetch {
 function Invoke-AiBatteryJson {
   if ($UseWsl) {
     $fallback = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
+    $localNtfsPaths = @(Get-LocalWindowsNtfsCliPaths $fallback)
+    if ($env:AI_BATTERY_HUD_FORCE_WSL -ne "1" -and $localNtfsPaths.Count -gt 0) {
+      $winRes = Invoke-WslOrFallbackRaw $BatteryCommand $false ([string]$fallback.NodePath) $localNtfsPaths @($fallback.ProviderArgs) 15000
+      $winText = ([string]$winRes.Text).Trim()
+      if ($winText) { return $winText | ConvertFrom-Json }
+    }
     $tryWsl = Test-ShouldAttemptWslFetch
     $res = Invoke-WslOrFallbackRaw $BatteryCommand $tryWsl ([string]$fallback.NodePath) @($fallback.CliPaths) @($fallback.ProviderArgs) 15000
     Update-WslFallbackState ([string]$res.Source) ([bool]$res.WslFailed)
     $text = ([string]$res.Text).Trim()
     if (-not $text) { throw "ai-battery produced no output" }
     return $text | ConvertFrom-Json
+  }
+  $direct = Resolve-LocalDirectProcessSpec $BatteryCommand
+  if ($direct) {
+    $res = Invoke-ProcessTextWithTimeout $direct.FilePath $direct.Arguments 15000 @{ AI_BATTERY_HUD_LIVE_FALLBACK = "1" }
+    $text = ([string]$res.Stdout).Trim()
+    if ($res.Ok -and $text) { return $text | ConvertFrom-Json }
   }
   $output = Invoke-LocalBatteryCommandOutput $BatteryCommand
   $text = ($output -join "`n").Trim()
@@ -569,6 +708,7 @@ function Get-Texts {
 }
 
 $script:latestSnapshot = $null
+$script:fetchJob = $null
 $script:fetchPowerShell = $null
 $script:fetchHandle = $null
 $script:stoppingFetches = New-Object System.Collections.Generic.List[object]
@@ -580,6 +720,12 @@ $script:usingWindowsFallback = $false
 $script:cachedWslDistroName = $null
 $script:windowsFallbackSpec = $null
 $script:windowsFallbackSpecResolved = $false
+$script:localDirectProcessSpec = $null
+$script:localDirectProcessSpecResolved = $false
+
+function Test-SnapshotFetchInFlight {
+  return ($null -ne $script:fetchJob) -or ($null -ne $script:fetchPowerShell)
+}
 
 function Clear-StoppedSnapshotFetches {
   if (-not $script:stoppingFetches -or $script:stoppingFetches.Count -eq 0) { return }
@@ -596,7 +742,7 @@ function Clear-StoppedSnapshotFetches {
 }
 
 function Request-HudSnapshotRefresh {
-  if ($script:fetchPowerShell) {
+  if (Test-SnapshotFetchInFlight) {
     $script:forceNextSnapshotFetch = $true
     return
   }
@@ -604,127 +750,188 @@ function Request-HudSnapshotRefresh {
   Start-SnapshotFetch
 }
 
-function Start-SnapshotFetch {
-  Clear-StoppedSnapshotFetches
-  if ($script:fetchPowerShell) { return }
-  $useWslShell = [bool]$UseWsl
-  $tryWsl = $true
-  $fallbackNode = ""
-  $fallbackCliPaths = @()
-  $providerArgs = @()
-  if ($useWslShell) {
-    $tryWsl = Test-ShouldAttemptWslFetch
+function Dispose-FetchJobProcess($Job) {
+  if (-not $Job) { return }
+  $proc = $Job.Proc
+  $Job.Proc = $null
+  $Job.StdoutTask = $null
+  $Job.StderrTask = $null
+  if ($proc) {
+    try {
+      if (-not $proc.HasExited) { $proc.Kill() }
+    } catch { }
+    try { $proc.Dispose() } catch { }
+  }
+}
+
+function Build-SnapshotFetchCandidates {
+  $candidates = New-Object System.Collections.Generic.List[hashtable]
+  $winEnv = @{ AI_BATTERY_HUD_LIVE_FALLBACK = "1" }
+  if ($UseWsl) {
     $fallback = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
-    if ($fallback) {
-      $fallbackNode = [string]$fallback.NodePath
-      $fallbackCliPaths = @($fallback.CliPaths)
-      $providerArgs = @($fallback.ProviderArgs)
+    $fallbackNode = if ($fallback) { [string]$fallback.NodePath } else { "" }
+    $fallbackCliPaths = if ($fallback -and $fallback.CliPaths) { @($fallback.CliPaths) } else { @() }
+    $providerArgs = if ($fallback -and $fallback.ProviderArgs) { @($fallback.ProviderArgs) } else { @() }
+    $localNtfsPaths = @(Get-LocalWindowsNtfsCliPaths $fallback)
+    $preferNative = ($env:AI_BATTERY_HUD_FORCE_WSL -ne "1") -and ($localNtfsPaths.Count -gt 0)
+
+    $addWinCandidate = {
+      param([string]$CliPath, [string]$SourceName)
+      if ([string]::IsNullOrWhiteSpace($fallbackNode) -or [string]::IsNullOrWhiteSpace($CliPath)) { return }
+      $argTokens = @((Format-WinProcessArg $CliPath), "--json")
+      foreach ($pArg in $providerArgs) {
+        if (-not [string]::IsNullOrWhiteSpace($pArg)) {
+          $argTokens += (Format-WinProcessArg $pArg)
+        }
+      }
+      $candidates.Add(@{
+        Source = $SourceName
+        FilePath = $fallbackNode
+        Arguments = ($argTokens -join " ")
+        ExtraEnv = $winEnv
+        TimeoutMs = 15000
+      })
+    }
+
+    if ($preferNative) {
+      # Prefer native Windows NTFS CLI first: zero 2s wsl.exe vsock polling,
+      # while still reflecting WSL usage & running state via shared state files.
+      foreach ($cliPath in $localNtfsPaths) {
+        & $addWinCandidate $cliPath "windows-native"
+      }
+      if (Test-ShouldAttemptWslFetch) {
+        $candidates.Add(@{
+          Source = "wsl"
+          FilePath = "wsl.exe"
+          Arguments = (Format-WslDirectExecArgs $BatteryCommand)
+          ExtraEnv = $null
+          TimeoutMs = 15000
+        })
+      }
+      return @($candidates)
+    }
+
+    if (Test-ShouldAttemptWslFetch) {
+      $candidates.Add(@{
+        Source = "wsl"
+        FilePath = "wsl.exe"
+        Arguments = (Format-WslDirectExecArgs $BatteryCommand)
+        ExtraEnv = $null
+        TimeoutMs = 15000
+      })
+    }
+    foreach ($cliPath in $fallbackCliPaths) {
+      & $addWinCandidate $cliPath "windows-fallback"
+    }
+    return @($candidates)
+  }
+
+  if (-not $script:localDirectProcessSpecResolved) {
+    $script:localDirectProcessSpec = Resolve-LocalDirectProcessSpec $BatteryCommand
+    $script:localDirectProcessSpecResolved = $true
+  }
+  if ($script:localDirectProcessSpec) {
+    $candidates.Add(@{
+      Source = "local"
+      FilePath = $script:localDirectProcessSpec.FilePath
+      Arguments = $script:localDirectProcessSpec.Arguments
+      ExtraEnv = $winEnv
+      TimeoutMs = 15000
+    })
+  } else {
+    $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("$BatteryCommand 2>`$null"))
+    $candidates.Add(@{
+      Source = "local"
+      FilePath = "powershell.exe"
+      Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encodedCmd"
+      ExtraEnv = $winEnv
+      TimeoutMs = 15000
+    })
+  }
+  return @($candidates)
+}
+
+function Start-NextFetchCandidate($Job) {
+  while ($Job.CandidateIndex -lt $Job.Candidates.Count) {
+    $spec = $Job.Candidates[$Job.CandidateIndex]
+    $Job.CandidateIndex += 1
+    try {
+      $psi = [System.Diagnostics.ProcessStartInfo]::new()
+      $psi.FileName = [string]$spec.FilePath
+      $psi.Arguments = [string]$spec.Arguments
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+      $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+      if ($spec.ExtraEnv) {
+        foreach ($k in $spec.ExtraEnv.Keys) {
+          $psi.EnvironmentVariables[[string]$k] = [string]$spec.ExtraEnv[$k]
+        }
+      }
+      $proc = [System.Diagnostics.Process]::Start($psi)
+      if (-not $proc) {
+        if ($spec.Source -eq "wsl") { $Job.WslFailed = $true }
+        continue
+      }
+      $Job.Proc = $proc
+      $Job.StdoutTask = $proc.StandardOutput.ReadToEndAsync()
+      $Job.StderrTask = $proc.StandardError.ReadToEndAsync()
+      $Job.CurrentSource = [string]$spec.Source
+      $Job.AttemptStartedUtc = [datetime]::UtcNow
+      $Job.TimeoutMs = [int]$spec.TimeoutMs
+      return $true
+    } catch {
+      if ($spec.Source -eq "wsl") { $Job.WslFailed = $true }
     }
   }
-  $ps = [powershell]::Create()
-  $null = $ps.AddScript({
-    param($Command, $UseWslShell, $TryWsl, $FallbackNode, $FallbackCliPaths, $ProviderArgs)
-    function Format-BgWinArg([string]$Value) {
-      if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
-      if ($Value -notmatch '[\s"]') { return $Value }
-      $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
-      $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
-      return '"' + $escaped + '"'
-    }
-    function Invoke-BgProcess([string]$FilePath, [string]$Arguments, [int]$TimeoutMs = 15000) {
-      $proc = $null
-      try {
-        $psi = [System.Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName = $FilePath
-        $psi.Arguments = $Arguments
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        if (-not $proc) { return @{ Ok = $false; Stdout = "" } }
-        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-        $stderrTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit($TimeoutMs)) {
-          try { $proc.Kill() } catch { }
-          return @{ Ok = $false; Stdout = "" }
-        }
-        $stdout = if ($stdoutTask.Wait(2000)) { $stdoutTask.Result } else { "" }
-        $null = $stderrTask.Wait(500)
-        return @{ Ok = ($proc.ExitCode -eq 0); Stdout = $stdout }
-      } catch {
-        return @{ Ok = $false; Stdout = "" }
-      } finally {
-        if ($proc) { try { $proc.Dispose() } catch { } }
-      }
-    }
-    function Test-BgSnapshot([string]$Text) {
-      if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
-      try {
-        $parsed = $Text | ConvertFrom-Json
-        return ($null -ne $parsed -and $null -ne $parsed.results)
-      } catch {
-        return $false
-      }
-    }
-    try {
-      if ($UseWslShell) {
-        $wslFailed = $false
-        if ($TryWsl) {
-          $wslArgs = "bash -lc " + (Format-BgWinArg "$Command 2>/dev/null")
-          $wslRes = Invoke-BgProcess "wsl.exe" $wslArgs 15000
-          $wslText = ([string]$wslRes.Stdout).Trim()
-          if ($wslRes.Ok -and (Test-BgSnapshot $wslText)) {
-            return @{ Source = "wsl"; WslFailed = $false; Text = $wslText }
-          }
-          $wslFailed = $true
-        }
-        if (-not [string]::IsNullOrWhiteSpace($FallbackNode) -and $FallbackCliPaths) {
-          foreach ($cliPath in @($FallbackCliPaths)) {
-            if ([string]::IsNullOrWhiteSpace($cliPath)) { continue }
-            $argTokens = @((Format-BgWinArg $cliPath), "--json")
-            foreach ($pArg in @($ProviderArgs)) {
-              if (-not [string]::IsNullOrWhiteSpace($pArg)) {
-                $argTokens += (Format-BgWinArg $pArg)
-              }
-            }
-            $winRes = Invoke-BgProcess $FallbackNode ($argTokens -join " ") 15000
-            $winText = ([string]$winRes.Stdout).Trim()
-            if ($winRes.Ok -and (Test-BgSnapshot $winText)) {
-              return @{ Source = "windows-fallback"; WslFailed = $wslFailed; Text = $winText }
-            }
-          }
-        }
-        return @{ Source = "none"; WslFailed = $wslFailed; Text = "" }
-      } else {
-        try {
-          $output = Invoke-Expression "$Command 2>`$null"
-        } catch {
-          $trimmed = $Command.TrimStart()
-          if ($trimmed.StartsWith("&")) { throw }
-          $output = Invoke-Expression "& $Command 2>`$null"
-        }
-        return @{ Source = "local"; WslFailed = $false; Text = (($output -join "`n").Trim()) }
-      }
-    } catch {
-      return @{ Source = "none"; WslFailed = [bool]$UseWslShell; Text = "" }
-    }
-  }).AddArgument($BatteryCommand).AddArgument($useWslShell).AddArgument([bool]$tryWsl).AddArgument($fallbackNode).AddArgument($fallbackCliPaths).AddArgument($providerArgs)
-  $script:fetchHandle = $ps.BeginInvoke()
-  $script:fetchPowerShell = $ps
+  return $false
+}
+
+function Start-SnapshotFetch {
+  Clear-StoppedSnapshotFetches
+  if (Test-SnapshotFetchInFlight) { return }
+  $candidates = @(Build-SnapshotFetchCandidates)
   $script:lastFetchStartUtc = [datetime]::UtcNow
+  if ($candidates.Count -eq 0) {
+    if ($UseWsl) { Update-WslFallbackState "none" $false }
+    return
+  }
+  # Direct async System.Diagnostics.Process avoids creating a new PowerShell
+  # Runspace every poll (which leaked AppDomain memory and burned CPU).
+  $job = @{
+    Candidates = $candidates
+    CandidateIndex = 0
+    Proc = $null
+    StdoutTask = $null
+    StderrTask = $null
+    CurrentSource = ""
+    AttemptStartedUtc = [datetime]::UtcNow
+    TimeoutMs = 15000
+    WslFailed = $false
+  }
+  if (Start-NextFetchCandidate $job) {
+    $script:fetchJob = $job
+  } else {
+    if ($UseWsl -and $job.WslFailed) {
+      Update-WslFallbackState "none" $true
+    }
+  }
 }
 
 function Stop-SnapshotFetch {
   Clear-StoppedSnapshotFetches
+  if ($script:fetchJob) {
+    $job = $script:fetchJob
+    $script:fetchJob = $null
+    Dispose-FetchJobProcess $job
+  }
   if (-not $script:fetchPowerShell) { return }
   $ps = $script:fetchPowerShell
   $script:fetchPowerShell = $null
   $script:fetchHandle = $null
   try {
-    # BeginStop avoids blocking the WinForms UI thread if a child process hung across sleep.
     $stopHandle = $ps.BeginStop($null, $null)
     if ($script:stoppingFetches) {
       $script:stoppingFetches.Add(@{ Ps = $ps; StopHandle = $stopHandle })
@@ -736,6 +943,70 @@ function Stop-SnapshotFetch {
 
 function Complete-SnapshotFetch {
   Clear-StoppedSnapshotFetches
+  if ($script:fetchJob) {
+    $job = $script:fetchJob
+    $proc = $job.Proc
+    if (-not $proc) {
+      $script:fetchJob = $null
+      return $null
+    }
+    $exited = $false
+    try { $exited = $proc.HasExited } catch { $exited = $true }
+    if (-not $exited) {
+      $elapsedMs = ([datetime]::UtcNow - $job.AttemptStartedUtc).TotalMilliseconds
+      if ($elapsedMs -lt $job.TimeoutMs) {
+        return $null
+      }
+      # Timed out: kill child cleanly and advance to any remaining fallback candidate.
+      $timedOutSource = $job.CurrentSource
+      Dispose-FetchJobProcess $job
+      if ($timedOutSource -eq "wsl") { $job.WslFailed = $true }
+      if (Start-NextFetchCandidate $job) {
+        return $null
+      }
+      $script:fetchJob = $null
+      if ($UseWsl -and $job.WslFailed) {
+        Update-WslFallbackState "none" $true
+      }
+      return $null
+    }
+
+    $exitCode = -1
+    try { $exitCode = $proc.ExitCode } catch { $exitCode = -1 }
+    $stdout = ""
+    try {
+      if ($job.StdoutTask -and $job.StdoutTask.Wait(250)) {
+        $stdout = ([string]$job.StdoutTask.Result).Trim()
+      }
+    } catch { $stdout = "" }
+    try {
+      if ($job.StderrTask) { $null = $job.StderrTask.Wait(50) }
+    } catch { }
+    $source = $job.CurrentSource
+    Dispose-FetchJobProcess $job
+
+    $parsed = if ($exitCode -eq 0 -and $stdout) { Test-ValidHudSnapshotJson $stdout } else { $null }
+    if ($parsed) {
+      $script:fetchJob = $null
+      if ($UseWsl) {
+        if ($source -eq "wsl" -or $source -eq "windows-fallback") {
+          Update-WslFallbackState $source ([bool]$job.WslFailed)
+        }
+      }
+      return $parsed
+    }
+
+    if ($source -eq "wsl") { $job.WslFailed = $true }
+    if (Start-NextFetchCandidate $job) {
+      return $null
+    }
+    $script:fetchJob = $null
+    if ($UseWsl -and $job.WslFailed) {
+      Update-WslFallbackState "none" $true
+    }
+    return $null
+  }
+
   if (-not $script:fetchPowerShell -or -not $script:fetchHandle.IsCompleted) { return $null }
   $raw = $null
   try {

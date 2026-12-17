@@ -144,15 +144,20 @@ function Stop-ExistingHudProcesses([bool]$DockedOnly = $false) {
   }
 }
 
+$script:hudDockRequestPathCache = $null
 function Get-HudDockRequestPath {
+  if ($script:hudDockRequestPathCache) { return $script:hudDockRequestPathCache }
   $root = if ($env:LOCALAPPDATA) {
     Join-Path $env:LOCALAPPDATA "ai-battery"
   } else {
     Join-Path $env:TEMP "ai-battery"
   }
-  New-Item -ItemType Directory -Force -Path $root | Out-Null
+  if (-not (Test-Path -LiteralPath $root)) {
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+  }
   $name = if ($DockWindowHandle -ne 0) { "tui-dock-request-$DockWindowHandle.json" } else { "hud-dock-request.json" }
-  return Join-Path $root $name
+  $script:hudDockRequestPathCache = Join-Path $root $name
+  return $script:hudDockRequestPathCache
 }
 
 function Get-HudDockHostPath {
@@ -370,7 +375,7 @@ $script:claudeRowVisible = $true
 
 function Write-HudTextAtomic([string]$Path, [string]$Text) {
   $dir = Split-Path -Parent $Path
-  if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
   $tempPath = "$Path.$PID.$([guid]::NewGuid().ToString('N').Substring(0, 8).ToLowerInvariant()).tmp"
   try {
     [System.IO.File]::WriteAllText($tempPath, $Text, [System.Text.UTF8Encoding]::new($false))
@@ -1417,6 +1422,7 @@ $menu.add_Opened({
   $script:hudMenuOpenedAt = [datetime]::UtcNow
   $script:hudMenuLastInsideAt = [datetime]::UtcNow
   $script:hudMenuReadyForOutsideClick = $false
+  if ($menuAutoHideTimer -and -not $menuAutoHideTimer.Enabled) { $menuAutoHideTimer.Start() }
 })
 function Hide-HudMenu {
   if ($menu -and -not $menu.IsDisposed -and $menu.Visible) {
@@ -1576,6 +1582,21 @@ function Get-BatteryBaseCommand {
 }
 
 $script:hudAccountRefreshInFlight = $false
+$script:activeActionWatchers = New-Object System.Collections.Generic.List[object]
+
+function Dispose-ActiveActionWatchers {
+  if (-not $script:activeActionWatchers) { return }
+  foreach ($entry in @($script:activeActionWatchers)) {
+    try { if ($entry.Timer) { $entry.Timer.Stop(); $entry.Timer.Dispose() } } catch { }
+    try {
+      if ($entry.Proc) {
+        if (-not $entry.Proc.HasExited -and $entry.KillOnClose) { $entry.Proc.Kill() }
+        $entry.Proc.Dispose()
+      }
+    } catch { }
+  }
+  $script:activeActionWatchers.Clear()
+}
 
 function Request-HudManualRefresh {
   try {
@@ -1643,14 +1664,18 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
     if ($proc) {
       $watchTimer = New-Object System.Windows.Forms.Timer
       $watchTimer.Interval = 500
-      $watchTimer.Tag = $proc
+      $entry = @{ Timer = $watchTimer; Proc = $proc; KillOnClose = $false }
+      $script:activeActionWatchers.Add($entry)
+      $watchTimer.Tag = $entry
       $watchTimer.add_Tick({
         param($sender, $event)
-        $p = $sender.Tag
+        $e = $sender.Tag
+        $p = if ($e) { $e.Proc } else { $null }
         $done = $true
         try { $done = ($null -eq $p) -or $p.HasExited } catch { $done = $true }
         if ($done) {
           $sender.Stop()
+          try { if ($e) { [void]$script:activeActionWatchers.Remove($e) } } catch { }
           try { if ($p) { $p.Dispose() } } catch { }
           try { $sender.Dispose() } catch { }
           try { Request-HudSnapshotRefresh } catch { }
@@ -1666,47 +1691,81 @@ function Start-HudAccountAction([string]$Action, [string]$ProviderName, [string]
   } else {
     "$baseCmd acc use $TargetId --provider $prov --json"
   }
-  $fallbackNode = ""
-  $fallbackCliPaths = @()
-  if ($UseWsl -and $Action -eq "refresh" -and (Get-Command Resolve-WindowsFallbackSpec -ErrorAction SilentlyContinue)) {
-    $spec = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
-    if ($spec) {
-      $fallbackNode = [string]$spec.NodePath
-      $fallbackCliPaths = @($spec.CliPaths)
+
+  $filePath = ""
+  $arguments = ""
+  if ($UseWsl) {
+    $useNativeAction = $false
+    if ($Action -eq "refresh" -and (Get-Command Test-HudPreferLocalWindowsNative -ErrorAction SilentlyContinue) -and (Test-HudPreferLocalWindowsNative)) {
+      $spec = Resolve-WindowsFallbackSpec $BatteryCommand $script:fallbackCliPath
+      $localPaths = @(Get-LocalWindowsNtfsCliPaths $spec)
+      if ($spec -and $spec.NodePath -and $localPaths.Count -gt 0) {
+        $filePath = [string]$spec.NodePath
+        $arguments = (@((Format-WinProcessArg $localPaths[0]), "acc", "refresh", "--all", "--provider", (Format-WinProcessArg $prov), "--json") -join " ")
+        $useNativeAction = $true
+      }
+    }
+    if (-not $useNativeAction) {
+      $filePath = "wsl.exe"
+      $arguments = "--exec sh -c " + (Format-WinProcessArg "$subCmd >/dev/null 2>&1")
+    }
+  } else {
+    $direct = if (Get-Command Resolve-LocalDirectProcessSpec -ErrorAction SilentlyContinue) {
+      Resolve-LocalDirectProcessSpec $subCmd
+    } else { $null }
+    if ($direct) {
+      $filePath = $direct.FilePath
+      $arguments = $direct.Arguments
+    } else {
+      $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("$subCmd >`$null 2>`$null"))
+      $filePath = "powershell.exe"
+      $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
     }
   }
-  $ps = [powershell]::Create()
-  $null = $ps.AddScript({
-    param($FullCmd, $UseWslShell, $IsRefreshAction, $ProviderArg, $FallbackNode, $FallbackCliPaths)
-    try {
-      if ($UseWslShell) {
-        & wsl.exe bash -lc "$FullCmd >/dev/null 2>&1" | Out-Null
-        if ($LASTEXITCODE -ne 0 -and $IsRefreshAction -and -not [string]::IsNullOrWhiteSpace($FallbackNode) -and $FallbackCliPaths) {
-          foreach ($cliPath in @($FallbackCliPaths)) {
-            if ([string]::IsNullOrWhiteSpace($cliPath)) { continue }
-            & $FallbackNode $cliPath acc refresh --all --provider $ProviderArg --json >$null 2>$null
-            if ($LASTEXITCODE -eq 0) { break }
-          }
-        }
-      } else {
-        Invoke-Expression "$FullCmd >`$null 2>`$null" | Out-Null
-      }
-    } catch { }
-  }).AddArgument($subCmd).AddArgument([bool]$UseWsl).AddArgument($Action -eq "refresh").AddArgument($prov).AddArgument($fallbackNode).AddArgument($fallbackCliPaths)
-  $handle = $ps.BeginInvoke()
+
+  $proc = $null
+  try {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $filePath
+    $psi.Arguments = $arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+  } catch {
+    $proc = $null
+  }
+  if (-not $proc) {
+    if ($Action -eq "refresh") { $script:hudAccountRefreshInFlight = $false }
+    return
+  }
+
   $pollTimer = New-Object System.Windows.Forms.Timer
   $pollTimer.Interval = 250
-  $pollTimer.Tag = @{ Ps = $ps; Handle = $handle; IsRefresh = ($Action -eq "refresh") }
+  $entry = @{ Timer = $pollTimer; Proc = $proc; IsRefresh = ($Action -eq "refresh"); StartedUtc = [datetime]::UtcNow; KillOnClose = $true }
+  $script:activeActionWatchers.Add($entry)
+  $pollTimer.Tag = $entry
   $pollTimer.add_Tick({
     param($sender, $event)
     $state = $sender.Tag
-    if ($null -eq $state -or $state.Handle.IsCompleted) {
+    $done = $true
+    $timedOut = $false
+    try {
+      if ($state -and $state.Proc) {
+        $done = $state.Proc.HasExited
+        if (-not $done -and ([datetime]::UtcNow - $state.StartedUtc).TotalSeconds -ge 45) {
+          $timedOut = $true
+          $done = $true
+        }
+      }
+    } catch { $done = $true }
+    if ($done) {
       $sender.Stop()
       if ($state -and $state.IsRefresh) { $script:hudAccountRefreshInFlight = $false }
+      try { if ($state) { [void]$script:activeActionWatchers.Remove($state) } } catch { }
       try {
-        if ($state -and $state.Ps) {
-          try { $state.Ps.EndInvoke($state.Handle) | Out-Null } catch { }
-          try { $state.Ps.Dispose() } catch { }
+        if ($state -and $state.Proc) {
+          if ($timedOut) { try { $state.Proc.Kill() } catch { } }
+          $state.Proc.Dispose()
         }
       } catch { }
       try { $sender.Dispose() } catch { }
@@ -1848,6 +1907,7 @@ function Toggle-HorizontalDetailPopup {
   $script:detailPopupOpenedAt = [datetime]::UtcNow
   $script:detailPopupReadyForOutsideClick = $false
   $script:detailPopupForm.Show()
+  if ($menuAutoHideTimer -and -not $menuAutoHideTimer.Enabled) { $menuAutoHideTimer.Start() }
   $popupStyle = [AiBatteryNative]::GetWindowLong($script:detailPopupForm.Handle, [AiBatteryNative]::GWL_EXSTYLE)
   $popupStyle = $popupStyle -bor [AiBatteryNative]::WS_EX_TOOLWINDOW -bor [AiBatteryNative]::WS_EX_NOACTIVATE
   [AiBatteryNative]::SetWindowLong($script:detailPopupForm.Handle, [AiBatteryNative]::GWL_EXSTYLE, $popupStyle) | Out-Null
@@ -2108,7 +2168,8 @@ function Update-HudMenuAutoHide {
 
 function Request-FullscreenCheck([bool]$Immediate = $false) {
   if (-not $form -or $form.IsDisposed) { return }
-  if (-not $Immediate -and (([datetime]::UtcNow - $script:lastFullscreenCheckUtc).TotalMilliseconds -lt 40)) {
+  $minGapMs = if ($script:dockTargetHandle -ne [IntPtr]::Zero) { 40 } else { 250 }
+  if (-not $Immediate -and (([datetime]::UtcNow - $script:lastFullscreenCheckUtc).TotalMilliseconds -lt $minGapMs)) {
     return
   }
   if ($form.InvokeRequired) {
@@ -2138,6 +2199,7 @@ function Start-FullscreenEventHooks {
   if ($script:fullscreenEventCallback) { return }
   $script:fullscreenEventCallback = [AiBatteryWinEventDelegate]{
     param($hook, $eventType, $hwnd, $idObject, $idChild, $eventThread, $eventTime)
+    if ($idChild -ne 0) { return }
     if ($script:dockTargetHandle -ne [IntPtr]::Zero) {
       if (($eventType -eq [AiBatteryNative]::EVENT_SYSTEM_MOVESIZESTART -or
           $eventType -eq [AiBatteryNative]::EVENT_SYSTEM_MOVESIZEEND) -and
@@ -2161,17 +2223,31 @@ function Start-FullscreenEventHooks {
     Request-FullscreenCheck $isImmediate
   }
 
-  $events = @(
-    [AiBatteryNative]::EVENT_SYSTEM_FOREGROUND,
-    [AiBatteryNative]::EVENT_SYSTEM_MOVESIZESTART,
-    [AiBatteryNative]::EVENT_SYSTEM_MOVESIZEEND,
-    [AiBatteryNative]::EVENT_OBJECT_SHOW,
-    [AiBatteryNative]::EVENT_OBJECT_HIDE,
-    [AiBatteryNative]::EVENT_OBJECT_REORDER,
-    [AiBatteryNative]::EVENT_OBJECT_LOCATIONCHANGE,
-    [AiBatteryNative]::EVENT_OBJECT_CLOAKED,
-    [AiBatteryNative]::EVENT_OBJECT_UNCLOAKED
-  )
+  $events = if ($script:dockTargetHandle -ne [IntPtr]::Zero) {
+    @(
+      [AiBatteryNative]::EVENT_SYSTEM_FOREGROUND,
+      [AiBatteryNative]::EVENT_SYSTEM_MOVESIZESTART,
+      [AiBatteryNative]::EVENT_SYSTEM_MOVESIZEEND,
+      [AiBatteryNative]::EVENT_OBJECT_SHOW,
+      [AiBatteryNative]::EVENT_OBJECT_HIDE,
+      [AiBatteryNative]::EVENT_OBJECT_REORDER,
+      [AiBatteryNative]::EVENT_OBJECT_LOCATIONCHANGE,
+      [AiBatteryNative]::EVENT_OBJECT_CLOAKED,
+      [AiBatteryNative]::EVENT_OBJECT_UNCLOAKED
+    )
+  } else {
+    # Floating HUD does not need global LOCATIONCHANGE (which fires hundreds of
+    # times/sec on every scroll/animation in every app). Foreground/show/hide/
+    # cloak/reorder + the 1s fallback timer catch all fullscreen transitions.
+    @(
+      [AiBatteryNative]::EVENT_SYSTEM_FOREGROUND,
+      [AiBatteryNative]::EVENT_OBJECT_SHOW,
+      [AiBatteryNative]::EVENT_OBJECT_HIDE,
+      [AiBatteryNative]::EVENT_OBJECT_REORDER,
+      [AiBatteryNative]::EVENT_OBJECT_CLOAKED,
+      [AiBatteryNative]::EVENT_OBJECT_UNCLOAKED
+    )
+  }
   $flags = [AiBatteryNative]::WINEVENT_OUTOFCONTEXT -bor [AiBatteryNative]::WINEVENT_SKIPOWNPROCESS
   foreach ($eventId in $events) {
     try {
@@ -2238,6 +2314,7 @@ $form.add_FormClosed({
   $menuAutoHideTimer.Dispose()
   Stop-FullscreenEventHooks
   Stop-SnapshotFetch
+  Dispose-ActiveActionWatchers
   foreach ($box in @($codexIconLabel, $claudeIconLabel, $antigravityHudControls[1])) {
     if ($box.Image) {
       $box.Image.Dispose()
@@ -2310,7 +2387,6 @@ if ($script:dockTuiStatusline) {
 $timer.Start()
 Start-FullscreenEventHooks
 $topMostTimer.Start()
-$menuAutoHideTimer.Start()
 Write-HudDockHostMarker
 if ($env:AI_BATTERY_HUD_DEBUG_LOG) { Add-Content $env:AI_BATTERY_HUD_DEBUG_LOG "run dockTarget=$([Int64]$script:dockTargetHandle)" }
 [System.Windows.Forms.Application]::Run($form)

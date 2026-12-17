@@ -153,3 +153,81 @@ test("Windows HUD falls back to Windows CLI when WSL fails and recovers after sl
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(result.stdout.trim(), "ok");
 });
+
+test("Windows HUD avoids PowerShell Runspaces, uses direct async Process with Windows-native priority, and applies exponential WSL backoff", { skip: process.platform !== "win32" && !isWsl() }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-hud-direct-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const snapshotSource = fs.readFileSync(new URL("../lib/platforms/windows/hud/snapshot.ps1", import.meta.url), "utf8");
+  const mainSource = fs.readFileSync(new URL("../lib/platforms/windows/hud/main.ps1", import.meta.url), "utf8");
+  assert.doesNotMatch(snapshotSource, /\[powershell\]::Create\(\)/i, "snapshot.ps1 must not allocate PowerShell Runspaces");
+  assert.doesNotMatch(mainSource, /\[powershell\]::Create\(\)/i, "main.ps1 must not allocate PowerShell Runspaces");
+  assert.doesNotMatch(snapshotSource.replace(/^\s*#.*$/gm, ""), /bash -lc/i, "snapshot.ps1 must not spawn login shells via bash -lc");
+
+  const snapshotPs1 = toWindowsPath(fileURLToPath(new URL("../lib/platforms/windows/hud/snapshot.ps1", import.meta.url)));
+  const mockCliPath = path.join(tmpDir, "mock-direct-cli.mjs");
+  fs.writeFileSync(mockCliPath, [
+    "console.log(JSON.stringify({",
+    "  generatedAt: new Date().toISOString(),",
+    "  liveFallback: process.env.AI_BATTERY_HUD_LIVE_FALLBACK || '',",
+    "  results: [{ provider: 'codex', ok: true, percentRemaining: 88, running: true }]",
+    "}));"
+  ].join("\n"), "utf8");
+  const mockCliWinPath = toWindowsPath(mockCliPath);
+
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "$Interval = 2",
+    "$UseWsl = $false",
+    "$tokens = $null; $errors = $null",
+    `$ast = [Management.Automation.Language.Parser]::ParseFile('${snapshotPs1.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors)`,
+    "if ($errors) { throw ($errors | Out-String) }",
+    "foreach ($s in $ast.EndBlock.Statements) { if ($s -is [Management.Automation.Language.FunctionDefinitionAst]) { Invoke-Expression $s.Extent.Text } }",
+    // 1. Direct WSL exec avoids bash -lc and disables reverse Windows scan
+    "$wslArgs = Format-WslDirectExecArgs \"HOME='/h' node ai-battery.js --json\"",
+    "if ($wslArgs -match 'bash -lc') { throw ('Unexpected bash -lc: ' + $wslArgs) }",
+    "if ($wslArgs -notmatch 'AI_BATTERY_SKIP_WINDOWS_PROCESS_SCAN=1') { throw ('Missing reverse-scan guard: ' + $wslArgs) }",
+    // 2. Exponential backoff grows 30s -> 60s -> 120s -> 240s -> 300s cap
+    "$script:usingWindowsFallback = $false; $script:wslFailureCount = 0; $script:wslRetryAfterUtc = [datetime]::MinValue",
+    "$t0 = [datetime]::UtcNow",
+    "Update-WslFallbackState 'windows-fallback' $true",
+    "$d1 = ($script:wslRetryAfterUtc - $t0).TotalSeconds",
+    "Update-WslFallbackState 'windows-fallback' $true",
+    "$d2 = ($script:wslRetryAfterUtc - $t0).TotalSeconds",
+    "Update-WslFallbackState 'windows-fallback' $true",
+    "$d3 = ($script:wslRetryAfterUtc - $t0).TotalSeconds",
+    "if ($d1 -lt 25 -or $d2 -lt 55 -or $d3 -lt 115) { throw \"Expected exponential backoff, got d1=$d1 d2=$d2 d3=$d3\" }",
+    // 3. Direct async Process fetch completes cleanly without Runspaces and sets AI_BATTERY_HUD_LIVE_FALLBACK=1
+    "$winNode = Get-WindowsFallbackNodePath",
+    "if (-not $winNode) { throw 'Expected Windows node.exe' }",
+    `$BatteryCommand = "& '" + ($winNode -replace "'", "''") + "' '${mockCliWinPath.replace(/'/g, "''")}' --json"`,
+    "$script:fetchJob = $null; $script:fetchPowerShell = $null; $script:fetchHandle = $null; $script:localDirectProcessSpecResolved = $false; $script:stoppingFetches = New-Object System.Collections.Generic.List[object]",
+    "Start-SnapshotFetch",
+    "if ($null -eq $script:fetchJob) { throw 'Expected direct async fetchJob' }",
+    "if ($null -ne $script:fetchPowerShell) { throw 'Start-SnapshotFetch must not allocate fetchPowerShell' }",
+    "$snap = $null",
+    "for ($i = 0; $i -lt 50; $i += 1) { $snap = Complete-SnapshotFetch; if ($snap) { break }; Start-Sleep -Milliseconds 100 }",
+    "if (-not $snap) { throw 'Async fetch did not return snapshot' }",
+    "if ($snap.results[0].percentRemaining -ne 88) { throw 'Unexpected percentRemaining' }",
+    "if ($snap.liveFallback -ne '1') { throw 'Expected AI_BATTERY_HUD_LIVE_FALLBACK=1' }",
+    "if ($null -ne $script:fetchJob) { throw 'fetchJob was not cleared after completion' }",
+    // 4. Local NTFS Windows CLI is prioritized first under -UseWsl unless AI_BATTERY_HUD_FORCE_WSL=1
+    "$UseWsl = $true",
+    "$script:windowsFallbackSpecResolved = $true",
+    "$script:windowsFallbackSpec = @{ NodePath = $winNode; CliPaths = @('C:\\Users\\test\\AppData\\Roaming\\npm\\node_modules\\ai-battery\\bin\\ai-battery.js', '\\\\wsl.localhost\\Ubuntu\\home\\u\\ai-battery.js'); ProviderArgs = @() }",
+    "$script:usingWindowsFallback = $false; $script:wslFailureCount = 0; $script:wslRetryAfterUtc = [datetime]::MinValue",
+    "$cands = @(Build-SnapshotFetchCandidates)",
+    "if ($cands.Count -lt 2 -or $cands[0].Source -ne 'windows-native' -or $cands[1].Source -ne 'wsl') { throw ('Expected windows-native then wsl, got: ' + (($cands | ForEach-Object { $_.Source }) -join ',')) }",
+    "$env:AI_BATTERY_HUD_FORCE_WSL = '1'",
+    "$candsForced = @(Build-SnapshotFetchCandidates)",
+    "$env:AI_BATTERY_HUD_FORCE_WSL = ''",
+    "if ($candsForced[0].Source -ne 'wsl') { throw 'Expected AI_BATTERY_HUD_FORCE_WSL=1 to put wsl first' }",
+    "Write-Output 'ok'"
+  ].join("\n");
+
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-InputFormat", "None", "-Command", psScript], {
+    encoding: "utf8",
+    timeout: 20000
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.stdout.trim(), "ok");
+});

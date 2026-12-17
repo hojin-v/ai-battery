@@ -422,3 +422,135 @@ test("rolling 100% unused buckets never clobber unexpired draining Gemini or Cla
   f.run("wsl", ["capture-claude", "--silent"], claudePayload(0, nowSec + 5 * 3600, "idle-s"));
   assert.equal(f.read("wsl", "claude").percentRemaining, 36);
 });
+
+test("process-scanner skips reverse Windows Interop when guarded, persists backoff, and reflects WSL activity without wsl.exe", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-proc-guard-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cachePath = (name) => path.join(root, `${name}-scan-cache.json`);
+  let execCalls = 0;
+
+  // 1. AI_BATTERY_SKIP_WINDOWS_PROCESS_SCAN=1 suppresses WSL -> Windows powershell.exe calls completely.
+  const skippedScanner = createProcessScanner({
+    execFileSync: () => { execCalls += 1; return ""; },
+    isWsl: () => true,
+    readJson: file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } },
+    readScanCache: () => null,
+    scanCachePath: cachePath,
+    scanCacheSeconds: () => 10,
+    writeScanCache: () => {},
+    env: { AI_BATTERY_SKIP_WINDOWS_PROCESS_SCAN: "1" }
+  });
+  if (process.platform === "linux") {
+    skippedScanner.scanProcessCommands();
+    assert.equal(execCalls, 0);
+  }
+
+  // 2. Failing cross-OS scan records backoff so subsequent polls do not hammer Interop.
+  const backingOffScanner = createProcessScanner({
+    execFileSync: () => { execCalls += 1; throw new Error("interop timeout"); },
+    isWsl: () => true,
+    readJson: file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } },
+    readScanCache: () => null,
+    scanCachePath: cachePath,
+    scanCacheSeconds: () => 10,
+    writeScanCache: () => {},
+    env: {}
+  });
+  if (process.platform === "linux") {
+    backingOffScanner.scanProcessCommands();
+    assert.equal(execCalls, 1);
+    // Second fresh scanner instance sees persisted backoff file and skips execFileSync.
+    const secondInstance = createProcessScanner({
+      execFileSync: () => { execCalls += 1; throw new Error("should be backed off"); },
+      isWsl: () => true,
+      readJson: file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } },
+      readScanCache: () => null,
+      scanCachePath: cachePath,
+      scanCacheSeconds: () => 10,
+      writeScanCache: () => {},
+      env: {}
+    });
+    secondInstance.scanProcessCommands();
+    assert.equal(execCalls, 1);
+  }
+
+  // 3. Windows native process-scanner detects WSL host presence and reflects fresh wsl-activity.json heartbeats.
+  const now = Date.now();
+  const winScanner = createProcessScanner({
+    execFileSync: () => "",
+    isWsl: () => false,
+    readJson: () => null,
+    readScanCache: () => null,
+    scanCachePath: cachePath,
+    scanCacheSeconds: () => 10,
+    writeScanCache: () => {},
+    readWslActivity: () => ({ version: 1, providers: { claude: now - 3000, codex: now - 60_000, antigravity: now - 1000 } })
+  });
+  assert.equal(winScanner.isWslHostRunningInCommands([{ cmdline: "vmmemWSL" }]), true);
+  assert.equal(winScanner.isWslHostRunningInCommands([{ cmdline: "explorer.exe" }]), false);
+  assert.equal(winScanner.providerRunningInProcesses("claude", [], "win32"), true);
+  assert.equal(winScanner.providerRunningInProcesses("antigravity", [], "win32"), true);
+  assert.equal(winScanner.providerRunningInProcesses("codex", [], "win32"), false);
+});
+
+test("HUD live fallback surfaces active WSL Gemini account over stale Windows account without breaking strict isolation", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-battery-hud-live-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const shared = path.join(root, "shared");
+  const wslState = path.join(root, "wsl");
+  const winState = path.join(root, "win");
+  fs.mkdirSync(shared, { recursive: true });
+  fs.mkdirSync(wslState, { recursive: true });
+  fs.mkdirSync(winState, { recursive: true });
+  const readJson = file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+  const writeJsonAtomic = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value));
+  };
+  const baseDeps = (dir, accountCtx) => ({
+    homePath: (...p) => path.join(dir, ...p),
+    stateDir: () => dir,
+    usageStateDir: () => shared,
+    readJson,
+    readUserJsonObject: () => ({ ok: true, value: {}, exists: false }),
+    readConfig: () => ({}),
+    writeConfig: () => {},
+    writeJsonAtomic,
+    samePath: (a, b) => a === b,
+    shellArg: s => s,
+    scriptDir: () => root,
+    isProviderRunning: () => false,
+    getActiveAccountContext: () => accountCtx
+  });
+
+  // Windows Account A has stale quota from 1 hour ago.
+  writeJsonAtomic(path.join(shared, "antigravity-account-usage-key_a.json"), {
+    provider: "antigravity",
+    version: 2,
+    accountId: "acct_a",
+    accountKey: "key_a",
+    timestamp: new Date(Date.now() - 3600_000).toISOString(),
+    model: "gemini-pro",
+    quotas: [{ id: "gemini-5h", remainingPercent: 85, usedPercent: 15, windowMinutes: 300, resetsAt: "2099-01-01T00:00:00Z" }]
+  });
+  const wslAgy = createAntigravityIntegration(baseDeps(wslState, { id: "acct_b", usageKey: "key_b" }));
+  const winAgy = createAntigravityIntegration(baseDeps(winState, { id: "acct_a", usageKey: "key_a" }));
+
+  // WSL actively captures Account B at 41%.
+  wslAgy.capture({
+    session_id: "s-wsl",
+    model: { id: "gemini-pro" },
+    quota: { "gemini-5h": { remaining_fraction: 0.41, reset_in_seconds: 10000 } }
+  });
+
+  // Strict read still returns Account A (85%).
+  const strict = winAgy.read();
+  assert.equal(strict.ok, true);
+  assert.equal(strict.percentRemaining, 85);
+
+  // HUD live fallback (preferRecentLiveFallback: true) picks up active WSL Account B (41%, running: true).
+  const hud = winAgy.read({ allowLiveFallback: true, preferRecentLiveFallback: true });
+  assert.equal(hud.ok, true);
+  assert.equal(hud.percentRemaining, 41);
+  assert.equal(hud.running, true);
+});

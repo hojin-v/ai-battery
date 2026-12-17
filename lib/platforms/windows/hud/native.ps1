@@ -166,6 +166,131 @@ public static class AiBatteryNative {
   public static extern bool DestroyIcon(IntPtr hIcon);
   [DllImport("shell32.dll")]
   public static extern int SHQueryUserNotificationState(out int pquns);
+
+  private static readonly System.Collections.Generic.HashSet<string> SkipWindowClasses = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal) {
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "XamlExplorerHostIslandWindow",
+    "EdgeUiInputTopWndClass",
+    "EdgeUiInputWndClass",
+    "ForegroundStaging",
+    "MultitaskingViewFrame",
+    "TaskListThumbnailWnd",
+    "ThumbnailDeviceHelperWnd",
+    "ApplicationManager_DesktopShellWindow",
+    "Progman",
+    "WorkerW"
+  };
+
+  private static bool IsSkipClass(IntPtr hwnd, System.Text.StringBuilder sb) {
+    sb.Length = 0;
+    int len = GetClassName(hwnd, sb, sb.Capacity);
+    if (len <= 0) return false;
+    return SkipWindowClasses.Contains(sb.ToString());
+  }
+
+  private static bool IsWindowCloakedNative(IntPtr hwnd) {
+    int val = 0;
+    try {
+      return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out val, 4) == 0 && val != 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private static bool GetVisibleRectNative(IntPtr hwnd, out AiBatteryRect rect) {
+    rect = new AiBatteryRect();
+    try {
+      int size = Marshal.SizeOf(typeof(AiBatteryRect));
+      if (DwmGetWindowAttributeRect(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out rect, size) == 0) {
+        if ((rect.Right - rect.Left) > 0 && (rect.Bottom - rect.Top) > 0) return true;
+      }
+    } catch { }
+    return GetWindowRect(hwnd, out rect) && (rect.Right - rect.Left) > 0 && (rect.Bottom - rect.Top) > 0;
+  }
+
+  private static bool CoversRect(AiBatteryRect win, AiBatteryRect mon, int tol) {
+    return win.Left <= (mon.Left + tol) &&
+      win.Top <= (mon.Top + tol) &&
+      win.Right >= (mon.Right - tol) &&
+      win.Bottom >= (mon.Bottom - tol);
+  }
+
+  private static bool BlocksLowerFullscreen(int exStyle, bool isForeground) {
+    const int mask = WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if ((exStyle & mask) != 0) return false;
+    if ((exStyle & WS_EX_TOPMOST) != 0 && !isForeground) return false;
+    return true;
+  }
+
+  public static bool IsFullscreenOnHudMonitor(IntPtr hudHwnd, IntPtr hitHwnd, IntPtr popupHwnd) {
+    if (hudHwnd == IntPtr.Zero) return false;
+    IntPtr hudMonitor = MonitorFromWindow(hudHwnd, MONITOR_DEFAULTTONEAREST);
+    if (hudMonitor == IntPtr.Zero) return false;
+    AiBatteryMonitorInfo monInfo = new AiBatteryMonitorInfo();
+    monInfo.CbSize = Marshal.SizeOf(typeof(AiBatteryMonitorInfo));
+    if (!GetMonitorInfo(hudMonitor, ref monInfo)) return false;
+
+    AiBatteryRect monRect = monInfo.Monitor;
+    AiBatteryRect workRect = monInfo.Work;
+    long monArea = Math.Max(1L, (long)(monRect.Right - monRect.Left) * (long)(monRect.Bottom - monRect.Top));
+    var classBuf = new System.Text.StringBuilder(256);
+
+    IntPtr foreground = GetForegroundWindow();
+    int quns = 0;
+    try {
+      if (SHQueryUserNotificationState(out quns) != 0) quns = 0;
+    } catch { quns = 0; }
+    if ((quns == QUNS_BUSY || quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_PRESENTATION_MODE) &&
+        foreground != IntPtr.Zero &&
+        foreground != hudHwnd && foreground != hitHwnd && foreground != popupHwnd &&
+        MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) == hudMonitor &&
+        !IsSkipClass(foreground, classBuf)) {
+      return true;
+    }
+
+    bool workCoversMonitor = CoversRect(workRect, monRect, 6);
+    IntPtr handle = GetTopWindow(IntPtr.Zero);
+    for (int scanned = 0; scanned < 4096 && handle != IntPtr.Zero; scanned++) {
+      IntPtr next = GetWindow(handle, GW_HWNDNEXT);
+      if (handle != hudHwnd && handle != hitHwnd && handle != popupHwnd &&
+          IsWindowVisible(handle) &&
+          !IsIconic(handle) &&
+          MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) == hudMonitor &&
+          !IsWindowCloakedNative(handle) &&
+          !IsSkipClass(handle, classBuf)) {
+        int exStyle = GetWindowLong(handle, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TRANSPARENT) == 0) {
+          AiBatteryRect winRect;
+          if (GetVisibleRectNative(handle, out winRect)) {
+            if (CoversRect(winRect, monRect, 2)) {
+              int style = GetWindowLong(handle, GWL_STYLE);
+              bool isZoomed = IsZoomed(handle);
+              bool standardMax = isZoomed && workCoversMonitor &&
+                ((style & WS_CAPTION) == WS_CAPTION) && ((style & WS_THICKFRAME) == WS_THICKFRAME);
+              if (!standardMax) return true;
+              if (BlocksLowerFullscreen(exStyle, handle == foreground)) return false;
+            } else {
+              int il = Math.Max(winRect.Left, monRect.Left);
+              int it = Math.Max(winRect.Top, monRect.Top);
+              int ir = Math.Min(winRect.Right, monRect.Right);
+              int ib = Math.Min(winRect.Bottom, monRect.Bottom);
+              long iw = Math.Max(0, ir - il);
+              long ih = Math.Max(0, ib - it);
+              if (((double)(iw * ih) / (double)monArea) >= 0.20 &&
+                  BlocksLowerFullscreen(exStyle, handle == foreground)) {
+                return false;
+              }
+            }
+          }
+        }
+      }
+      handle = next;
+    }
+    return false;
+  }
 }
 "@
 Add-Type -TypeDefinition $nativeCode

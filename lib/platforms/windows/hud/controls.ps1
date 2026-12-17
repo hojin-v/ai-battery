@@ -485,9 +485,11 @@ function Handle-HudSystemResume {
   }
 }
 
+$script:lastDiskSnapshotWriteUtc = [datetime]::MinValue
+
 function Invoke-HudPump {
   # Everything here must return quickly: this runs on the UI thread, and the
-  # actual data fetch happens on a background runspace.
+  # actual data fetch runs as an async child process without allocating a Runspace.
   $now = [datetime]::UtcNow
   if ($null -eq $script:lastPumpUtc -or $script:lastPumpUtc -eq [datetime]::MinValue) {
     $script:lastPumpUtc = $now
@@ -513,6 +515,8 @@ function Invoke-HudPump {
   if ($script:fetchPowerShell -and -not $script:fetchHandle.IsCompleted -and
       ($now - $script:lastFetchStartUtc).TotalSeconds -gt 30) {
     Stop-SnapshotFetch
+  } elseif ($script:fetchJob -and ($now - $script:lastFetchStartUtc).TotalSeconds -gt 45) {
+    Stop-SnapshotFetch
   }
 
   $fresh = Complete-SnapshotFetch
@@ -520,8 +524,13 @@ function Invoke-HudPump {
     $script:resumeGraceUntilUtc = [datetime]::MinValue
     $merged = Merge-HudSnapshot $fresh $script:latestSnapshot
     $script:latestSnapshot = $merged
-    Write-HudSnapshot $merged
+    $prevVisualKey = $script:hudVisualKey
     Update-HudFromSnapshot $merged
+    $visualChanged = ($script:hudVisualKey -ne $prevVisualKey)
+    if ($visualChanged -or ($now - $script:lastDiskSnapshotWriteUtc).TotalSeconds -ge 30) {
+      Write-HudSnapshot $merged
+      $script:lastDiskSnapshotWriteUtc = $now
+    }
     if ($script:forceNextSnapshotFetch) {
       $script:forceNextSnapshotFetch = $false
       Start-SnapshotFetch
@@ -539,8 +548,14 @@ function Invoke-HudPump {
     }
   }
 
-  if (-not $script:fetchPowerShell -and
-      ($script:forceNextSnapshotFetch -or ($now - $script:lastFetchStartUtc).TotalSeconds -ge [math]::Max(1, $Interval))) {
+  $fetchInFlight = ($null -ne $script:fetchJob) -or ($null -ne $script:fetchPowerShell)
+  $pollInterval = if (Get-Command Get-EffectiveHudPollIntervalSeconds -ErrorAction SilentlyContinue) {
+    Get-EffectiveHudPollIntervalSeconds
+  } else {
+    [math]::Max(1, $Interval)
+  }
+  if (-not $fetchInFlight -and
+      ($script:forceNextSnapshotFetch -or ($now - $script:lastFetchStartUtc).TotalSeconds -ge $pollInterval)) {
     $script:forceNextSnapshotFetch = $false
     Start-SnapshotFetch
   }
@@ -550,19 +565,26 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.add_Tick({ Invoke-HudPump })
 # WinEvent hooks wake fullscreen checks immediately on foreground/Z-order/show
-# changes. The UI timer is only a fallback for Windows builds or shells that do
-# not deliver every event we subscribe to.
+# changes. The UI timer is only a fallback: 1000ms for floating HUDs (minimal
+# idle CPU), 150ms/16ms when docked to a terminal window.
 $topMostTimer = New-Object System.Windows.Forms.Timer
-$topMostTimer.Interval = $script:dockIdleTrackingInterval
+$topMostTimer.Interval = if ($DockWindowHandle -ne 0) { $script:dockIdleTrackingInterval } else { 1000 }
 $topMostTimer.add_Tick({
   Update-HudVisibilityForFullscreen
   Update-HudDockRequest
-  Update-DockSessionLifetime
-  Update-HudDockPlacement
+  if ($script:dockSessionTrackingEnabled -or $script:dockTargetHandle -ne [IntPtr]::Zero) {
+    Update-DockSessionLifetime
+    Update-HudDockPlacement
+  }
 })
 $menuAutoHideTimer = New-Object System.Windows.Forms.Timer
 $menuAutoHideTimer.Interval = 50
 $menuAutoHideTimer.add_Tick({
   Update-HudMenuAutoHide
   Update-DetailPopupAutoHide
+  $menuOpen = ($null -ne $menu -and -not $menu.IsDisposed -and $menu.Visible)
+  $popupOpen = ($null -ne $script:detailPopupForm -and -not $script:detailPopupForm.IsDisposed -and $script:detailPopupForm.Visible)
+  if (-not $menuOpen -and -not $popupOpen) {
+    $menuAutoHideTimer.Stop()
+  }
 })
