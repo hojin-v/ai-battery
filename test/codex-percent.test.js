@@ -515,7 +515,11 @@ test("menu detail image renderer writes connected color bars", (t) => {
   assert.match(svg, /<text x="14" y="30"/);
   assert.doesNotMatch(svg, /[█░▰▱]/);
   assert.match(svg, /#FF9F0A/);
-  assert.match(svg, /5h [0-9:-]+ · 7d 63%/);
+  assert.doesNotMatch(svg, /·/);
+  assert.match(svg, />5h<\/text>/);
+  assert.match(svg, />[0-9:-]+<\/text>/);
+  assert.match(svg, />7d<\/text>/);
+  assert.match(svg, />63%<\/text>/);
 });
 
 test("Claude capture keeps pane rate limits on the canonical account snapshot", (t) => {

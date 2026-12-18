@@ -304,7 +304,7 @@ async function linuxSessionScenario() {
     assert.match(artwork, /#FFFFFF/);
     assert.match(artwork, /#D97706/);
     assert.equal(fs.readFileSync(initial.detailImage, "utf8"), fs.readFileSync(path.join(env.AI_BATTERY_STATE_DIR, "macos-menu-detail.svg"), "utf8"));
-    assert.match(fs.readFileSync(initial.detailImage, "utf8"), /width="392"/);
+    assert.match(fs.readFileSync(initial.detailImage, "utf8"), /width="404"/);
     const presenterPath = path.join(root, "presenter.js");
     const presenterReady = path.join(root, "presenter-ready");
     fs.writeFileSync(presenterPath, `import Gio from 'gi://Gio';import GLib from 'gi://GLib';

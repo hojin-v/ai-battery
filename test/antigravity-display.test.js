@@ -95,7 +95,12 @@ test("agy keeps 5h and weekly quotas in fixed slots even when weekly remaining i
   assert.match(result.stdout, new RegExp(`98%.*5h ${clock}.*7d 67%`));
   const image = f.run(["--provider", "antigravity", "--menu-detail-image"]);
   assert.equal(image.status, 0, image.stderr);
-  assert.ok(fs.readFileSync(image.stdout.trim(), "utf8").includes(`5h ${clock} · 7d 67%`));
+  const detailSvg = fs.readFileSync(image.stdout.trim(), "utf8");
+  assert.doesNotMatch(detailSvg, /·/);
+  assert.match(detailSvg, />5h<\/text>/);
+  assert.ok(detailSvg.includes(`>${clock}</text>`));
+  assert.match(detailSvg, />7d<\/text>/);
+  assert.match(detailSvg, />67%<\/text>/);
 });
 
 test("agy weekly-only payload displays weekly remaining instead of weekly reset time", t => {

@@ -53,7 +53,7 @@ export async function run() {
   expect(settings.get_strv("disabled-extensions").join("\0") === disabled.join("\0"), "Migration must preserve unrelated disabled extensions");
   let panel = extension._panels.get(name);
   await until(() => panel.data.presentation === "gnome");
-  expect(panel.detail.width === 392, "Detail artwork must retain the macOS width");
+  expect(panel.detail.width === 404, "Detail artwork must retain the aligned detail width");
   expect(panel.detail.height >= 88, "Both providers must appear in one image");
   expect(panel.data.rows.length === 2, "Expected both providers");
   expect(panel.refresh.label.text === "새로고침", "Menu must follow the service locale");

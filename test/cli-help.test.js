@@ -292,7 +292,7 @@ test("account error messages localize to Korean when language is ko", (t) => {
     "로그인이 완료되지 않아 이전 계정을 복원했습니다."
   );
 
-  const f = fixture(t, { LANG: "ko_KR.UTF-8", LANGUAGE: "ko" });
+  const f = fixture(t, { LANG: "ko_KR.UTF-8", LANGUAGE: "ko", AI_BATTERY_ACCOUNT_STORAGE: "file" });
   const res = f.run(["acc", "add"]);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /현재 로그인된 agy 계정이 없습니다/);

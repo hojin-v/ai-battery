@@ -13,6 +13,8 @@ import { createAccountService } from "../lib/accounts/service.js";
 import { createAgySessionIpc } from "../lib/accounts/session-ipc.js";
 import { formatGroupLabel, renderAccountsMarkdown, renderAccountsTable } from "../lib/accounts/render.js";
 import { buildResumeArgs, extractInitialConversationId } from "../bin/ai-battery-agy-supervisor.js";
+import { clearLinuxKeyringCache, deleteKeyring, diagnoseKeyring, readKeyring, writeKeyring } from "../lib/platforms/keyring.js";
+import { resolveSessionBusAddress } from "../lib/platforms/linux-dbus-secrets.js";
 
 const CLI = fileURLToPath(new URL("../bin/ai-battery.js", import.meta.url));
 const SUPERVISOR = fileURLToPath(new URL("../bin/ai-battery-agy-supervisor.js", import.meta.url));
@@ -1122,4 +1124,139 @@ test("getHudAccountsSummary skips OS keyring probe when no multi-account vault e
   assert.equal(summary.count, 0);
   assert.deepEqual(summary.items, []);
   assert.equal(keyringReads, 0, "HUD poll must not spawn OS keyring subprocess when 0 accounts are stored");
+});
+
+test("Linux D-Bus address parsing handles unix sockets, disabled sentinel, and unsupported transports with install guidance", () => {
+  assert.deepEqual(resolveSessionBusAddress({ DBUS_SESSION_BUS_ADDRESS: "disabled:" }), {
+    ok: false,
+    disabled: true,
+    unsupported: false,
+    connectTarget: null
+  });
+  assert.deepEqual(resolveSessionBusAddress({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" }), {
+    ok: true,
+    disabled: false,
+    unsupported: false,
+    connectTarget: "/run/user/1000/bus"
+  });
+  assert.deepEqual(resolveSessionBusAddress({ DBUS_SESSION_BUS_ADDRESS: "unix:abstract=/tmp/dbus-abc" }), {
+    ok: true,
+    disabled: false,
+    unsupported: false,
+    connectTarget: "\0/tmp/dbus-abc"
+  });
+  assert.deepEqual(resolveSessionBusAddress({ DBUS_SESSION_BUS_ADDRESS: "nonce-tcp:host=127.0.0.1,port=1234" }), {
+    ok: false,
+    disabled: false,
+    unsupported: true,
+    connectTarget: null
+  });
+
+  clearLinuxKeyringCache();
+  const diag = diagnoseKeyring({
+    platform: "linux",
+    env: { PATH: "/nonexistent", DBUS_SESSION_BUS_ADDRESS: "nonce-tcp:host=127.0.0.1,port=1234" }
+  });
+  if (process.platform === "linux" && !process.env.WSL_DISTRO_NAME) {
+    assert.equal(diag.available, false);
+    assert.equal(diag.backend, "none");
+    assert.ok(diag.installHint && /libsecret/.test(diag.installHint));
+  }
+  const disabledDiag = diagnoseKeyring({
+    platform: "linux",
+    env: { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: "disabled:" }
+  });
+  assert.equal(disabledDiag.available, false);
+  assert.equal(disabledDiag.backend, "none");
+  assert.equal(disabledDiag.installHint, null);
+  clearLinuxKeyringCache();
+});
+
+test("Linux isolated quota and login disable D-Bus properly and Linux desktop with keyring uses live backup-restore login", async (t) => {
+  if (process.platform !== "linux") return;
+  const f = makeFixture(t);
+
+  // 1) Isolated quota query must set DBUS_SESSION_BUS_ADDRESS=disabled: and isolate XDG_CONFIG_HOME
+  const envOut = path.join(f.root, "iso-env.txt");
+  const fakeQuotaBin = path.join(f.root, "fake-agy-quota.sh");
+  fs.writeFileSync(fakeQuotaBin, `#!/bin/sh
+printf 'DBUS=%s\nXDG=%s\nHOME=%s\n' "$DBUS_SESSION_BUS_ADDRESS" "$XDG_CONFIG_HOME" "$HOME" > ${JSON.stringify(envOut)}
+printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.7,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}'
+`, { mode: 0o755 });
+  const quota = fetchQuotaViaAgyCli({
+    agyBin: fakeQuotaBin,
+    tokenRaw: Buffer.from(makeCredential({ email: "iso2@example.com", sub: "sub-iso2", refreshToken: "rt-iso2" }), "utf8"),
+    isolated: true,
+    env: { ...f.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", XDG_CONFIG_HOME: "/tmp/should-not-leak" },
+    platform: "linux"
+  });
+  assert.equal(quota.fiveHour.remainingPercent, 70);
+  const envText = fs.readFileSync(envOut, "utf8");
+  assert.match(envText, /^DBUS=disabled:$/m);
+  assert.doesNotMatch(envText, /should-not-leak/);
+  assert.match(envText, /^XDG=.*\/\.config$/m);
+
+  // 2) Linux with active keyring uses live backup/clear/login/restore flow without breaking D-Bus
+  const credA = makeCredential({ email: "first@example.com", sub: "sub-first", refreshToken: "rt-first" });
+  const credB = makeCredential({ email: "second@example.com", sub: "sub-second", refreshToken: "rt-second" });
+  let keyringSecret = credA;
+  const liveKeyring = {
+    available: () => true,
+    diagnose: () => ({ available: true, backend: "dbus", installHint: null, error: null }),
+    read: () => (keyringSecret ? { ok: true, notFound: false, value: keyringSecret, error: null } : { ok: false, notFound: true, value: null, error: null }),
+    write: (secret) => { keyringSecret = String(secret); return { ok: true, error: null }; },
+    delete: () => { keyringSecret = null; return { ok: true, notFound: false, error: null }; }
+  };
+  const fakeLoginBin = path.join(f.root, "fake-agy-login.sh");
+  const loginDbusOut = path.join(f.root, "login-dbus.txt");
+  fs.writeFileSync(fakeLoginBin, `#!/bin/sh
+printf '%s' "$DBUS_SESSION_BUS_ADDRESS" > ${JSON.stringify(loginDbusOut)}
+mkdir -p ${JSON.stringify(path.dirname(f.tokenFile))}
+cat > ${JSON.stringify(f.tokenFile)} <<'EOF'
+${credB}
+EOF
+sleep 0.4
+`, { mode: 0o755 });
+  const serviceWithKeyring = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    platform: "linux",
+    env: { ...f.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+    keyringAdapter: liveKeyring,
+    quotaFetcher: () => ({ fiveHour: { remainingPercent: 90, resetsAt: null }, weekly: { remainingPercent: 80, resetsAt: null }, groups: [], quotas: [], updatedAt: new Date().toISOString() })
+  });
+  const loginRes = await serviceWithKeyring.loginNewAccount({ alias: "second", agyBin: fakeLoginBin, refresh: false });
+  assert.equal(loginRes.ok, true);
+  assert.equal(loginRes.account.email, "second@example.com");
+  assert.equal(loginRes.activated, false);
+  // Original account A must be snapshotted and restored in keyring, and D-Bus must have stayed intact for browser opening.
+  assert.equal(fs.readFileSync(loginDbusOut, "utf8"), "unix:path=/run/user/1000/bus");
+  assert.equal(parseAgyCredential(keyringSecret).email, "first@example.com");
+  const listed = serviceWithKeyring.listAccounts();
+  assert.equal(listed.accounts.length, 2);
+  assert.equal(listed.accounts.find(a => a.active)?.email, "first@example.com");
+
+  // 3) Live Linux D-Bus Secret Service fallback round-trip (only when org.freedesktop.secrets is running)
+  clearLinuxKeyringCache();
+  const liveDiag = diagnoseKeyring({ platform: "linux", env: { ...process.env, AI_BATTERY_LINUX_KEYRING_BACKEND: "dbus" } });
+  if (liveDiag.available && liveDiag.backend === "dbus") {
+    const svc = "ai-battery-test";
+    const usr = `unit-${process.pid}-${Date.now()}`;
+    const payload = JSON.stringify({ test: true, usr });
+    const envDbus = { ...process.env, AI_BATTERY_LINUX_KEYRING_BACKEND: "dbus" };
+    try {
+      assert.equal(writeKeyring({ service: svc, user: usr, secret: payload, platform: "linux", env: envDbus }).ok, true);
+      const got = readKeyring({ service: svc, user: usr, platform: "linux", env: envDbus });
+      assert.equal(got.ok, true);
+      assert.equal(got.value, payload);
+    } finally {
+      const del = deleteKeyring({ service: svc, user: usr, platform: "linux", env: envDbus });
+      assert.equal(del.ok, true);
+    }
+    const after = readKeyring({ service: svc, user: usr, platform: "linux", env: envDbus });
+    assert.equal(after.ok, false);
+    assert.equal(after.notFound, true);
+  }
+  clearLinuxKeyringCache();
 });
