@@ -1,6 +1,6 @@
 {
   "name": "ai-battery",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "description": "Tiny terminal battery meter for local Codex, Claude Code and Gemini CLI usage.",
   "type": "module",
   "keywords": [

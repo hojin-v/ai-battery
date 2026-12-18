@@ -1260,3 +1260,84 @@ sleep 0.4
   }
   clearLinuxKeyringCache();
 });
+
+test("dual-slot agy v1.6 unified and legacy credentials support login capture, restore, and clean switching", async (t) => {
+  const f = makeFixture(t);
+  const legacyCred = makeCredential({ email: "legacy@example.com", sub: "sub-legacy", refreshToken: "rt-legacy" });
+  const unifiedCred = JSON.stringify({
+    token: {
+      access_token: "at-unified",
+      refresh_token: "rt-unified",
+      token_type: "Bearer",
+      expiry: new Date(Date.now() + 3600 * 1000).toISOString()
+    },
+    auth_method: "consumer",
+    unified: true,
+    id_token_email: "unified@example.com"
+  });
+
+  const slots = new Map([["antigravity", legacyCred]]);
+  const dualKeyring = {
+    supportsUsers: true,
+    available: () => true,
+    diagnose: () => ({ available: true, backend: "dbus", installHint: null, error: null }),
+    read: (user = "antigravity") => (slots.has(user)
+      ? { ok: true, notFound: false, value: slots.get(user), error: null }
+      : { ok: false, notFound: true, value: null, error: null }),
+    write: (secret, user = "antigravity") => { slots.set(user, String(secret)); return { ok: true, error: null }; },
+    delete: (user = "antigravity") => {
+      const existed = slots.delete(user);
+      return { ok: true, notFound: !existed, error: null };
+    }
+  };
+
+  // Fake agy binary writes a unified credential into a sidecar file that our keyring hook picks up, simulating agy v1.6.0.
+  const triggerFile = path.join(f.root, "unified-saved.flag");
+  const dualKeyringWithTrigger = {
+    ...dualKeyring,
+    read: (user = "antigravity") => {
+      if (user === "antigravity-unified" && !slots.has(user) && fs.existsSync(triggerFile)) {
+        slots.set("antigravity-unified", unifiedCred);
+      }
+      return dualKeyring.read(user);
+    }
+  };
+
+  const fakeAgy = path.join(f.root, "fake-agy-unified-login.sh");
+  fs.writeFileSync(fakeAgy, `#!/bin/sh
+touch ${JSON.stringify(triggerFile)}
+sleep 5
+`, { mode: 0o755 });
+
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    platform: "linux",
+    env: f.env,
+    keyringAdapter: dualKeyringWithTrigger,
+    quotaFetcher: () => ({ fiveHour: { remainingPercent: 85, resetsAt: null }, weekly: { remainingPercent: 75, resetsAt: null }, groups: [], quotas: [], updatedAt: new Date().toISOString() })
+  });
+
+  const added = await service.loginNewAccount({ alias: "uni", agyBin: fakeAgy, refresh: false });
+  assert.equal(added.ok, true);
+  assert.equal(added.account.email, "unified@example.com");
+  assert.equal(added.activated, false);
+  // Remove trigger after login completes so subsequent reads reflect actual vault writes.
+  fs.rmSync(triggerFile, { force: true });
+
+  // Previous legacy account must be restored into `antigravity` and `antigravity-unified` must be cleared so it does not shadow legacy.
+  assert.equal(slots.has("antigravity-unified"), false);
+  assert.equal(parseAgyCredential(slots.get("antigravity")).email, "legacy@example.com");
+
+  // Switch to unified account -> writes `antigravity-unified` and clears `antigravity`.
+  service.switchAccount("uni", { reload: false });
+  assert.equal(slots.has("antigravity"), false);
+  assert.equal(parseAgyCredential(slots.get("antigravity-unified")).email, "unified@example.com");
+  assert.equal(parseAgyCredential(slots.get("antigravity-unified")).unified, true);
+
+  // Switch back to legacy account -> writes `antigravity` and clears `antigravity-unified`.
+  service.switchAccount("legacy@example.com", { reload: false });
+  assert.equal(slots.has("antigravity-unified"), false);
+  assert.equal(parseAgyCredential(slots.get("antigravity")).email, "legacy@example.com");
+});

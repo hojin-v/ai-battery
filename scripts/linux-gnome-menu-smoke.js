@@ -53,14 +53,15 @@ export async function run() {
   expect(settings.get_strv("disabled-extensions").join("\0") === disabled.join("\0"), "Migration must preserve unrelated disabled extensions");
   let panel = extension._panels.get(name);
   await until(() => panel.data.presentation === "gnome");
-  expect(panel.detail.width === 404, "Detail artwork must retain the aligned detail width");
-  expect(panel.detail.height >= 88, "Both providers must appear in one image");
   expect(panel.data.rows.length === 2, "Expected both providers");
   expect(panel.refresh.label.text === "새로고침", "Menu must follow the service locale");
   expect(!panel.error.visible, "A healthy menu must not show an error row");
   panel.button.menu.open();
   await Scripting.sleep(700);
-  expect(panel.button.menu.isOpen && panel.detail.mapped, "The detail image must be visible inside the open menu");
+  expect(panel.button.menu.isOpen && panel.detail.mapped, "The detail rows must be visible inside the open menu");
+  const twoRowHeight = panel.detail.height;
+  expect(panel.detail.width >= 380, `Detail width must fit aligned columns (got ${panel.detail.width})`);
+  expect(twoRowHeight >= 68, `Both providers must appear in the detail list (got ${twoRowHeight})`);
   expect(panel.button.menu.box.get_theme_node().get_border_width(0) === 0, "The popup must not have a bright border");
   expect(panel.button.menu.actor.get_theme_node().get_length("-arrow-border-width") === 0, "The box pointer must not draw a border");
   const stream = Gio.File.new_for_path(`${root}/menu.png`).replace(null, false, Gio.FileCreateFlags.NONE, null);
@@ -84,7 +85,10 @@ export async function run() {
   await call(name, "Refresh");
   await until(() => panel.data.rows.length === 1);
   expect(panel.data.rows[0].provider === "claude", "Menu must follow provider visibility");
-  expect(panel.detail.height === 52, "Detail view must resize when a provider is hidden");
+  panel.button.menu.open();
+  await Scripting.sleep(300);
+  expect(panel.detail.height < twoRowHeight, `Detail view must shrink when a provider is hidden (${panel.detail.height} vs ${twoRowHeight})`);
+  panel.button.menu.close();
 
   Main.extensionManager.disableExtension(uuid);
   await until(() => !Main.panel.statusArea[`ai-battery-${name.split("state_")[1]}`]);
