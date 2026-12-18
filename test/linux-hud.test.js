@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createLinuxHudPlatform, desktopExecArg, linuxHudBusName, linuxHudStateDir, parseLinuxHudArgs } from "../lib/platforms/linux/hud.js";
+import { createErrorLogTracker, formatHudError, hudRetryDelaySeconds, looksLikeCodeOrTrace } from "../lib/platforms/linux/hud-error.js";
 import { cleanupBatteryArtifacts } from "../lib/core/uninstall.js";
 import { createGnomeHudIntegration, gnomeHudMetadata } from "../lib/platforms/linux/gnome.js";
 
@@ -242,7 +243,7 @@ async function linuxSessionScenario() {
   const mode = path.join(root, "worker-mode");
   fs.writeFileSync(mode, "ok");
   const nodeWrapper = path.join(root, "node-wrapper");
-  fs.writeFileSync(nodeWrapper, `#!/usr/bin/env node\nconst fs=require('node:fs');if(fs.readFileSync(${JSON.stringify(mode)},'utf8')==='error'){console.error('fixture usage failure');process.exit(1)}const r=require('node:child_process').spawnSync(${JSON.stringify(process.execPath)},process.argv.slice(2),{stdio:'inherit',env:process.env});process.exit(r.status??1);`, { mode: 0o755 });
+  fs.writeFileSync(nodeWrapper, `#!/usr/bin/env node\nconst fs=require('node:fs');const m=fs.readFileSync(${JSON.stringify(mode)},'utf8');if(m==='error'){console.error('fixture usage failure');process.exit(1)}if(m==='trace'){console.error("node:internal/modules/cjs/loader:1568\\n  throw err;\\n  ^\\n\\nError: Cannot find module '/tmp/ai-battery/lib/platforms/linux/panel-snapshot.js'\\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15) {\\n  code: 'MODULE_NOT_FOUND',\\n  requireStack: []\\n}\\n\\nNode.js v24.22.1");process.exit(1)}const r=require('node:child_process').spawnSync(${JSON.stringify(process.execPath)},process.argv.slice(2),{stdio:'inherit',env:process.env});process.exit(r.status??1);`, { mode: 0o755 });
   const hud = createLinuxHudPlatform({ env, home: env.HOME, scriptDir: path.dirname(cli), node: nodeWrapper });
   const wait = async predicate => {
     const deadline = Date.now() + 6000;
@@ -326,6 +327,20 @@ async function linuxSessionScenario() {
     await wait(() => status().error?.includes("fixture usage failure"));
     assert.equal(status().icon, initial.icon);
     assert.ok(probe().labels.some(label => label.includes("사용량 조회 실패")));
+
+    fs.writeFileSync(mode, "trace");
+    hud.linuxHudControl("refresh");
+    await wait(() => status().error?.includes("HUD 실행 파일을 찾을 수 없습니다"));
+    assert.ok(!status().error.includes("node:internal"));
+    assert.ok(!status().error.includes("throw err"));
+    assert.ok(!status().error.includes("MODULE_NOT_FOUND"));
+    const traceMenu = probe().labels.find(label => label.includes("사용량 조회 실패")) || "";
+    assert.ok(traceMenu.includes("HUD 실행 파일을 찾을 수 없습니다"));
+    assert.ok(!traceMenu.includes("node:internal"));
+    assert.ok(!traceMenu.includes("at Module._resolveFilename"));
+    const hudLog = fs.readFileSync(path.join(env.AI_BATTERY_STATE_DIR, "linux-hud.log"), "utf8");
+    assert.match(hudLog, /MODULE_NOT_FOUND/);
+
     fs.writeFileSync(mode, "ok");
     hud.linuxHudControl("refresh");
     await wait(() => !status().error);
@@ -462,4 +477,67 @@ test("Linux and macOS rail HUD options, autostart, process matching, and SVG ren
   assert.match(macRailSrc, /isFullscreenOnPanelScreen_/);
   assert.match(macRailSrc, /CGWindowListCopyWindowInfo/);
   assert.match(macRailSrc, /orderOut:/);
+});
+
+test("Linux HUD error formatter hides stack traces and source snippets while throttling repeated logs", () => {
+  const moduleNotFoundTrace = [
+    "node:internal/modules/cjs/loader:1568",
+    "  throw err;",
+    "  ^",
+    "",
+    "Error: Cannot find module '/home/user/ai-battery/lib/platforms/linux/panel-snapshot.js'",
+    "    at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)",
+    "    at Module._load (node:internal/modules/cjs/loader:1341:5) {",
+    "  code: 'MODULE_NOT_FOUND',",
+    "  requireStack: []",
+    "}",
+    "",
+    "Node.js v24.22.1"
+  ].join("\n");
+
+  assert.equal(looksLikeCodeOrTrace(moduleNotFoundTrace), true);
+  assert.equal(
+    formatHudError(moduleNotFoundTrace, { language: "ko" }),
+    "HUD 실행 파일을 찾을 수 없습니다 · ai-battery hud start로 다시 시작하세요"
+  );
+  assert.equal(
+    formatHudError(moduleNotFoundTrace, { language: "en" }),
+    "HUD files missing · restart with ai-battery hud start"
+  );
+
+  const refErr = "scaledWidth is not defined";
+  assert.equal(looksLikeCodeOrTrace(refErr), true);
+  assert.equal(formatHudError(refErr, { language: "ko" }), "일시적 내부 오류 (linux-hud.log 확인)");
+  assert.equal(formatHudError(refErr, { language: "en", logName: "linux-rail.log" }), "Temporary internal error (see linux-rail.log)");
+
+  const syntaxErr = "file:///app/lib/cli.js:123\nSyntaxError: Unexpected token '}'";
+  assert.equal(looksLikeCodeOrTrace(syntaxErr), true);
+  assert.doesNotMatch(formatHudError(syntaxErr, { language: "ko" }), /SyntaxError|cli\.js/);
+
+  assert.equal(formatHudError("", { language: "ko", timedOut: true }), "응답 시간이 초과되었습니다");
+  assert.equal(formatHudError("", { language: "en", timedOut: true }), "Request timed out");
+
+  assert.equal(looksLikeCodeOrTrace("fixture usage failure"), false);
+  assert.equal(formatHudError("fixture usage failure", { language: "ko" }), "fixture usage failure");
+  assert.equal(formatHudError("Error: Clean short error", { language: "en" }), "Clean short error");
+  assert.equal(formatHudError("a".repeat(200), { language: "en" }).length, 120);
+
+  assert.equal(hudRetryDelaySeconds({ interval: 2, consecutiveErrors: 1 }), 2);
+  assert.equal(hudRetryDelaySeconds({ interval: 2, consecutiveErrors: 2 }), 5);
+  assert.equal(hudRetryDelaySeconds({ interval: 2, consecutiveErrors: 3 }), 10);
+  assert.equal(hudRetryDelaySeconds({ interval: 2, consecutiveErrors: 4 }), 30);
+
+  const tracker = createErrorLogTracker({ repeatIntervalMs: 60000 });
+  assert.deepEqual(tracker.record(moduleNotFoundTrace, 1000), [`ai-battery-hud: ${moduleNotFoundTrace}`]);
+  assert.deepEqual(tracker.record(moduleNotFoundTrace, 3000), []);
+  assert.deepEqual(tracker.record(moduleNotFoundTrace, 5000), []);
+  assert.deepEqual(tracker.record(moduleNotFoundTrace, 62000), ["ai-battery-hud: same error repeated 3 more time(s)"]);
+  assert.deepEqual(tracker.record("other error", 64000), ["ai-battery-hud: other error"]);
+  assert.deepEqual(tracker.record("other error", 66000), []);
+  assert.deepEqual(tracker.clear(), ["ai-battery-hud: recovered after 2 failed check(s)"]);
+  assert.deepEqual(tracker.clear(), []);
+
+  const gnomeExtSrc = fs.readFileSync(path.join(source, "lib/platforms/linux/gnome-extension/extension.js"), "utf8");
+  assert.match(gnomeExtSrc, /function formatMenuError/);
+  assert.match(gnomeExtSrc, /line_wrap = true/);
 });
