@@ -3260,6 +3260,22 @@ test("plain battery bar keeps distinct glyphs when there is no color", () => {
   assert.equal(rendered, "▮▮▮▮▮░░░░░");
 });
 
+test("tmux battery bar uses the same uniform glyph and charge colors as the default TUI", () => {
+  const rendered = withEnv({
+    AI_BATTERY_BAR_GLYPH: "❚"
+  }, () => ({
+    green: bar(50, 10, "green", "tmux"),
+    orange: bar(30, 10, "orange", "tmux"),
+    red: bar(10, 10, "red", "tmux"),
+    zero: bar(0, 10, "red", "tmux")
+  }));
+
+  assert.equal(rendered.green, "#[fg=green]❚❚❚❚❚#[default]#[fg=brightblack]❚❚❚❚❚#[default]");
+  assert.equal(rendered.orange, "#[fg=colour208]❚❚❚#[default]#[fg=brightblack]❚❚❚❚❚❚❚#[default]");
+  assert.equal(rendered.red, "#[fg=red]❚#[default]#[fg=brightblack]❚❚❚❚❚❚❚❚❚#[default]");
+  assert.equal(rendered.zero, "#[fg=brightblack]❚❚❚❚❚❚❚❚❚❚#[default]");
+});
+
 test("narrow statusline keeps every provider instead of truncating the tail", () => {
   const env = { ...process.env, AI_BATTERY_NO_UPDATE_CHECK: "1" };
   const snapshot = JSON.parse(spawnNode([CLI_PATH, "--json"], {

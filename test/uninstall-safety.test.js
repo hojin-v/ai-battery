@@ -30,7 +30,7 @@ function fixture(t) {
   const native = write(path.join(root, "fixture-bin", process.platform === "win32" ? "codex.cmd" : "codex"), process.platform === "win32" ? "@echo off\r\necho fixture-codex\r\n" : "#!/bin/sh\necho fixture-codex\n");
   fs.chmodSync(native, 0o755);
   const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, LANGUAGE: "en",
-    TMUX: "", AI_BATTERY_TMUX_STATUS: "",
+    TMUX: "", TMUX_TMPDIR: temp, AI_BATTERY_TMUX_STATUS: "",
     XDG_CONFIG_HOME: path.join(root, "xdg-config"), XDG_DATA_HOME: path.join(root, "xdg-data"),
     LOCALAPPDATA: path.join(root, "localappdata"), APPDATA: path.join(root, "appdata"), TEMP: temp, TMP: temp, TMPDIR: temp,
     PATH: [path.dirname(native), path.dirname(process.execPath), ...(process.platform === "win32" ? [path.join(process.env.SystemRoot, "System32"), path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")] : ["/usr/bin", "/bin"])].join(path.delimiter),

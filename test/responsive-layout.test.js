@@ -78,7 +78,8 @@ test("color and tmux formatting choose the same density as plain text", () => is
     const plain = draw(results, width);
     for (const style of ["ansi", "muted", "tmux"]) {
       const colored = draw(results, width, { style });
-      assert.equal(stage(colored.replace(/[▮▯]/g, "❚")), stage(plain));
+      assert.doesNotMatch(colored, /[▮▯]/);
+      assert.equal(stage(colored), stage(plain));
       assert.equal(visibleWidth(colored), visibleWidth(plain));
     }
   }

@@ -1341,3 +1341,69 @@ sleep 5
   assert.equal(slots.has("antigravity-unified"), false);
   assert.equal(parseAgyCredential(slots.get("antigravity")).email, "legacy@example.com");
 });
+
+test("re-adding a re-authenticated unified credential updates the existing account instead of duplicating it", (t) => {
+  const f = makeFixture(t);
+  const legacyNoSub = JSON.stringify({
+    token: {
+      access_token: "at-old",
+      refresh_token: "rt-old-fingerprint",
+      token_type: "Bearer",
+      expiry: "2026-01-01T00:00:00Z"
+    },
+    auth_method: "consumer",
+    id_token_email: "same@example.com"
+  });
+  const unifiedReauth = JSON.stringify({
+    token: {
+      access_token: "at-new",
+      refresh_token: "rt-new-different-fingerprint",
+      token_type: "Bearer",
+      expiry: "2099-01-01T00:00:00Z"
+    },
+    auth_method: "consumer",
+    unified: true,
+    id_token_email: "same@example.com"
+  });
+
+  const slots = new Map([["antigravity", legacyNoSub]]);
+  const dualKeyring = {
+    supportsUsers: true,
+    available: () => true,
+    diagnose: () => ({ available: true, backend: "dbus", installHint: null, error: null }),
+    read: (user = "antigravity") => (slots.has(user)
+      ? { ok: true, notFound: false, value: slots.get(user), error: null }
+      : { ok: false, notFound: true, value: null, error: null }),
+    write: (secret, user = "antigravity") => { slots.set(user, String(secret)); return { ok: true, error: null }; },
+    delete: (user = "antigravity") => {
+      const existed = slots.delete(user);
+      return { ok: true, notFound: !existed, error: null };
+    }
+  };
+
+  const service = createAccountService({
+    homePath: (...parts) => path.join(f.root, ...parts),
+    stateDir: () => f.stateDir,
+    dataDir: () => f.dataDir,
+    platform: "linux",
+    env: f.env,
+    keyringAdapter: dualKeyring
+  });
+
+  const first = service.addCurrentAccount({ alias: "main", refresh: false });
+  assert.equal(first.ok, true);
+  assert.equal(first.updated, false);
+  const originalId = first.account.id;
+  const originalInstallId = service.getVault().readAccountInstallationId(originalId);
+
+  // Simulate agy v1.6 re-authentication writing a new unified token with a different refresh_token.
+  slots.set("antigravity-unified", unifiedReauth);
+  const second = service.addCurrentAccount({ refresh: false });
+  assert.equal(second.ok, true);
+  assert.equal(second.updated, true);
+  assert.equal(second.account.id, originalId);
+  assert.equal(second.account.alias, "main");
+  assert.equal(service.listAccounts().accounts.length, 1);
+  assert.equal(service.getVault().loadSnapshot(originalId).unified, true);
+  assert.equal(service.getVault().readAccountInstallationId(originalId), originalInstallId);
+});

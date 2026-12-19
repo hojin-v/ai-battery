@@ -163,7 +163,8 @@ try:
         assert command([tmux, '-S', socket, 'show-option', '-gv', 'status-right']).strip() == 'USER_CLOCK'
         command([tmux, '-S', socket, 'send-keys', '-t', 'continuity', 'codex', 'Enter'])
         client.until('69%')
-        assert command([tmux, '-S', socket, 'show-option', '-Av', '-t', 'continuity', 'status']).strip() == '2'
+        assert command([tmux, '-S', socket, 'show-option', '-Av', '-t', 'continuity', 'status']).strip() == '3'
+        assert command([tmux, '-S', socket, 'show-option', '-Av', '-t', 'continuity', 'status-style']).strip() == 'bg=default,fg=default'
         checks.append('An already-attached tmux client redraws the usage bar without reconnecting')
     # Reset changes future launches; it must not stop an attached command.
     command([node, cli, 'reset', 'codex', '--json'])
